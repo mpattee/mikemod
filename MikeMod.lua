@@ -1,6 +1,8 @@
 -- MikeMod: pick the best gear for a spec out of what you're wearing and carrying,
 -- scored by Pawn.
 --
+--   /mm               show the best set for your current talent spec
+--   /mm equip         equip it
 --   /mm arms          show the best set for Arms
 --   /mm equip arms    equip it
 --   /mm fishing       show your best fishing gear (/mm equip fishing puts it on)
@@ -383,9 +385,153 @@ end
 
 local SPEC_KEYS = { "arms", "fury", "prot" }
 
+-- Returns the points spent in each of the three talent trees, left to right, or nil if
+-- they can't be read.
+--
+-- Forever has no call for this. Its talents live in one modern trait tree, drawn as
+-- three groups of columns with a wide gap between groups, so the points are added up
+-- per column and the columns are split into trees at the two wide gaps.
+local function TalentPointsPerTree()
+	if not (C_ClassTalents and C_ClassTalents.GetActiveConfigID and C_Traits
+		and C_Traits.GetConfigInfo and C_Traits.GetTreeNodes and C_Traits.GetNodeInfo) then
+		return
+	end
+	local ok, configID = pcall(C_ClassTalents.GetActiveConfigID)
+	if not ok or not configID then return end
+	local okConfig, config = pcall(C_Traits.GetConfigInfo, configID)
+	if not okConfig or not config or not config.treeIDs then return end
+
+	local pointsAt, columns = {}, {}
+	for _, treeID in ipairs(config.treeIDs) do
+		for _, nodeID in ipairs(C_Traits.GetTreeNodes(treeID) or {}) do
+			local okNode, node = pcall(C_Traits.GetNodeInfo, configID, nodeID)
+			if okNode and node and node.posX then
+				if not pointsAt[node.posX] then
+					pointsAt[node.posX] = 0
+					columns[#columns + 1] = node.posX
+				end
+				pointsAt[node.posX] = pointsAt[node.posX] + (node.ranksPurchased or node.currentRank or 0)
+			end
+		end
+	end
+	if #columns < 3 then return end
+	table.sort(columns)
+
+	-- A gap at least twice the normal column spacing starts a new tree.
+	local spacing = math.huge
+	for i = 2, #columns do
+		spacing = math.min(spacing, columns[i] - columns[i - 1])
+	end
+	local points = { 0 }
+	for i, x in ipairs(columns) do
+		if i > 1 and x - columns[i - 1] >= spacing * 2 then
+			points[#points + 1] = 0
+		end
+		points[#points] = points[#points] + pointsAt[x]
+	end
+	if #points == 3 then return points end
+end
+
+-- Returns the spec whose talent tree has the most points, and the points per tree.
+-- Returns nil if the talents can't be read or no points are spent.
+local function DetectSpec()
+	local points = TalentPointsPerTree()
+	if not points then return end
+	local best = 1
+	for tree = 2, 3 do
+		if points[tree] > points[best] then best = tree end
+	end
+	if points[best] == 0 then return end
+	return SPECS[SPEC_KEYS[best]], points
+end
+
+-- Joins the results of a pcall into one printable string.
+local function Results(ok, ...)
+	if not ok then return "error: " .. tostring((...)) end
+	local n = select("#", ...)
+	if n == 0 then return "(nothing)" end
+	local parts = {}
+	for i = 1, n do parts[i] = tostring((select(i, ...))) end
+	return table.concat(parts, ", ")
+end
+
+-- /mm debug: prints what the client's talent APIs return, to work out how to read
+-- the points spent in each talent tree on this client.
+local function Debug()
+	-- Print each line and keep a copy in MikeModDebug, which the game saves to disk on
+	-- /reload or logout, so the output can be read from the SavedVariables file.
+	local lines = {}
+	local function say(text)
+		print(text)
+		lines[#lines + 1] = text
+	end
+	MikeModDebug = lines
+	say(PREFIX .. "talent API check (also saved to disk on /reload):")
+	say("  class: " .. Results(pcall(UnitClass, "player")))
+
+	say("  GetNumTalentTabs is a " .. type(GetNumTalentTabs) .. ", GetTalentTabInfo is a " .. type(GetTalentTabInfo))
+	if type(GetNumTalentTabs) == "function" then
+		say("  GetNumTalentTabs(): " .. Results(pcall(GetNumTalentTabs)))
+	end
+	if type(GetTalentTabInfo) == "function" then
+		for tab = 1, 3 do
+			say(("  GetTalentTabInfo(%d): %s"):format(tab, Results(pcall(GetTalentTabInfo, tab))))
+		end
+	end
+	if C_SpecializationInfo and C_SpecializationInfo.GetSpecialization then
+		say("  GetSpecialization(): " .. Results(pcall(C_SpecializationInfo.GetSpecialization)))
+	end
+
+	if not (C_ClassTalents and C_ClassTalents.GetActiveConfigID and C_Traits and C_Traits.GetConfigInfo) then
+		say("  No trait tree API (C_ClassTalents / C_Traits) on this client.")
+		return
+	end
+	local ok, configID = pcall(C_ClassTalents.GetActiveConfigID)
+	say("  active trait config: " .. Results(ok, configID))
+	local okInfo, config = pcall(C_Traits.GetConfigInfo, configID)
+	if not (ok and configID and okInfo and config and config.treeIDs) then
+		say("  Couldn't read the trait config.")
+		return
+	end
+
+	for _, treeID in ipairs(config.treeIDs) do
+		-- Group the tree's talents by horizontal position, to see whether they fall into
+		-- three bands (one per classic talent tree).
+		local columns, order = {}, {}
+		local nodes = C_Traits.GetTreeNodes(treeID) or {}
+		for _, nodeID in ipairs(nodes) do
+			local okNode, node = pcall(C_Traits.GetNodeInfo, configID, nodeID)
+			if okNode and node and node.posX then
+				local column = columns[node.posX]
+				if not column then
+					column = { nodes = 0, points = 0 }
+					columns[node.posX] = column
+					order[#order + 1] = node.posX
+				end
+				column.nodes = column.nodes + 1
+				column.points = column.points + (node.ranksPurchased or node.currentRank or 0)
+			end
+		end
+		table.sort(order)
+		say(("  trait tree %s: %d talents in %d columns (x: talents/points)"):format(tostring(treeID), #nodes, #order))
+		local parts = {}
+		for _, x in ipairs(order) do
+			parts[#parts + 1] = ("%d: %d/%d"):format(x, columns[x].nodes, columns[x].points)
+		end
+		for i = 1, #parts, 6 do
+			say("    " .. table.concat(parts, "   ", i, math.min(i + 5, #parts)))
+		end
+	end
+
+	local spec, points = DetectSpec()
+	say("  detected spec: " .. (spec and ("%s (%d/%d/%d)"):format(spec.name, points[1], points[2], points[3]) or "none"))
+end
+
 local function Usage()
 	Print("usage:")
-	print("  /mm arms || fury || prot - show the best gear you own for that spec")
+	print("  /mm - show the best gear you own for your current talent spec")
+	print("  /mm equip - equip it")
+	print("  /mm arms || fury || prot - show the best gear for a spec you name")
 	print("  /mm equip arms || fury || prot - equip it")
 	print("  /mm fishing - show your best fishing gear (/mm equip fishing puts it on)")
 	print("  /mm unused - list gear that isn't in the best set for any spec")
@@ -436,7 +582,13 @@ end
 local function Run(msg)
 	local spec, equip, unused
 	for word in msg:lower():gmatch("%S+") do
-		if word == "equip" then
+		if word == "debug" then
+			Debug()
+			return
+		elseif word == "help" then
+			Usage()
+			return
+		elseif word == "equip" then
 			equip = true
 		elseif word == "unused" then
 			unused = true
@@ -447,9 +599,20 @@ local function Run(msg)
 			return
 		end
 	end
-	if (unused and (spec or equip)) or not (spec or unused) then
+	if unused and (spec or equip) then
 		Usage()
 		return
+	end
+	if not spec and not unused then
+		-- No spec named: use the talent tree with the most points.
+		local points
+		spec, points = DetectSpec()
+		if not spec then
+			Print("couldn't tell your spec from your talents, so name one.")
+			Usage()
+			return
+		end
+		Print(("your talents are %s (%d/%d/%d)."):format(spec.name, points[1], points[2], points[3]))
 	end
 
 	if not (PawnGetItemData and PawnCommon and PawnCommon.Scales) then

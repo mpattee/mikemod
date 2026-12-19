@@ -1,0 +1,63 @@
+# MikeMod
+
+A World of Warcraft: Forever addon that finds the best gear you own for a warrior spec and puts it on, using [Pawn](https://www.curseforge.com/wow/addons/pawn) scores.
+
+It looks at what you're wearing and what's in your bags. It doesn't look in the bank.
+
+## Requirements
+
+- World of Warcraft: Forever
+- Pawn 2.14.3 or later (for its Forever warrior scales)
+- An English game client, for the fishing and profession checks
+
+## Commands
+
+`/mm` and `/mikemod` are the same command.
+
+| Command | What it does |
+| --- | --- |
+| `/mm` | Shows the best set for your current spec: the talent tree you've put the most points in. |
+| `/mm equip` | Equips that set. |
+| `/mm arms`, `/mm fury`, `/mm prot` | Shows the best item for each slot for the spec you name, with its Pawn score and what it would replace. |
+| `/mm equip arms` (or `fury`, `prot`) | Equips that set. |
+| `/mm fishing` | Shows your best fishing pole and any gear with a Fishing bonus. |
+| `/mm equip fishing` | Equips the fishing gear. |
+| `/mm unused` | Lists gear that isn't in the best set for any of the three specs. |
+
+## How it chooses
+
+- **Scores** come from Pawn's built-in Warrior scales for Arms, Fury and Protection.
+- **Rings and trinkets:** the two highest-scoring items.
+- **Weapons:**
+  - Arms takes the best two-hander, unless a one-hander outscores it on its own.
+  - Protection takes a main hand and an off hand whenever you have a main-hand weapon.
+  - Fury takes whichever totals higher: the two-hander, or main hand plus off hand.
+- **Ties** go to what you're already wearing, so nothing is swapped without a gain.
+- **Fishing** takes the pole with the highest Fishing bonus, then the highest bonus in each other slot. Slots with no fishing gear are left alone.
+- **Unused** leaves out profession tools (mining picks, skinning knives, blacksmith hammers and so on), fishing poles, and gear with a Fishing, Skinning, Mining or Herbalism bonus. Items above your level are listed with a note, since they may be upgrades later.
+
+## Limits
+
+- Warrior specs only.
+- It checks an item's level requirement, but not whether you've trained that weapon or armor type. The game refuses anything you can't use.
+- The ranged slot is left alone, because Pawn's warrior scales don't score ranged weapons.
+- It won't swap gear in combat.
+- Equipping a bind-on-equip item binds it. The game asks you to confirm first.
+- Fury's weapon choice counts the off-hand weapon's full score, so it leans toward dual wielding.
+
+## Install
+
+Clone or copy this folder into your AddOns folder, named `MikeMod`:
+
+```
+git clone https://github.com/mpattee/mikemod.git "<WoW folder>/_forever_/Interface/AddOns/MikeMod"
+```
+
+## Credits
+
+- Scoring is done by [Pawn](https://www.curseforge.com/wow/addons/pawn).
+- The list of profession tool item IDs comes from the tool data in the OneForAll addon.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
