@@ -3,6 +3,8 @@
 --
 --   /mm arms          show the best set for Arms
 --   /mm equip arms    equip it
+--   /mm fishing       show your best fishing gear (/mm equip fishing puts it on)
+--   /mm unused        list gear that no spec's best set uses
 --
 -- Specs: arms, fury, prot
 
@@ -15,11 +17,14 @@ local STEP_DELAY = 0.2 -- seconds between item swaps, so item locks can clear
 --   "pair" take main hand + off hand (shield) whenever a main hand exists
 --   "any"  take whichever has the higher total score
 local SPECS = {
-	arms = { id = 1, name = "Arms", weapons = "2h" },
-	fury = { id = 2, name = "Fury", weapons = "any" },
-	prot = { id = 3, name = "Protection", weapons = "pair" },
+	arms = { id = 1, name = "Arms", command = "arms", weapons = "2h" },
+	fury = { id = 2, name = "Fury", command = "fury", weapons = "any" },
+	prot = { id = 3, name = "Protection", command = "prot", weapons = "pair" },
+	-- Not a spec: a fishing pole plus anything with a Fishing bonus, ranked by that bonus.
+	fishing = { name = "Fishing", command = "fishing", fishing = true },
 }
 SPECS.protection = SPECS.prot
+SPECS.fish = SPECS.fishing
 
 local MAINHAND, OFFHAND, LAST_SLOT = 16, 17, 18
 
@@ -38,6 +43,71 @@ local function Print(msg)
 	print(PREFIX .. msg)
 end
 
+-- Profession tools you equip or carry, from the Forever client's tool categories.
+local PROFESSION_TOOLS = {
+	[2901] = true,   -- Mining Pick
+	[6206] = true,   -- Rock Chipper
+	[259229] = true, -- Vindael's Spectral Pickaxe
+	[7005] = true,   -- Skinning Knife
+	[269716] = true, -- Keen Skinning Knife
+	[5956] = true,   -- Blacksmith Hammer
+	[285280] = true, -- Mithril Blacksmith Hammer
+	[285281] = true, -- Arcanite Blacksmith Hammer
+	[6219] = true,   -- Arclight Spanner
+	[10498] = true,  -- Gyromatic Micro-Adjustor
+	[260811] = true, -- Gnomish Army Knife
+}
+-- Skills whose bonuses make gear worth keeping. English client only.
+local PROFESSION_SKILLS = { "Fishing", "Skinning", "Mining", "Herbalism" }
+local ITEM_CLASS_WEAPON, WEAPON_SUBCLASS_FISHING_POLE = 2, 20
+
+local scanTooltip = CreateFrame("GameTooltip", "MikeModScanTooltip", nil, "GameTooltipTemplate")
+
+-- Returns the text of each tooltip line for an item, leaving out its name.
+local function TooltipLines(link)
+	local lines = {}
+	scanTooltip:SetOwner(UIParent, "ANCHOR_NONE")
+	scanTooltip:ClearLines()
+	scanTooltip:SetHyperlink(link)
+	for i = 2, scanTooltip:NumLines() do -- line 1 is the item's name
+		local line = _G["MikeModScanTooltipTextLeft" .. i]
+		local text = line and line:GetText()
+		-- A skill name with a number is a bonus ("Fishing +5"); "Requires Mining (100)" is not.
+		if text and text:find("%d") and not text:find("^Requires") then
+			lines[#lines + 1] = text
+		end
+	end
+	return lines
+end
+
+local function IsFishingPole(link)
+	local _, _, _, _, _, classID, subclassID = C_Item.GetItemInfoInstant(link)
+	return classID == ITEM_CLASS_WEAPON and subclassID == WEAPON_SUBCLASS_FISHING_POLE
+end
+
+-- Adds up the Fishing bonuses on an item's tooltip, including any from an enchant or lure.
+local function FishingBonus(link)
+	local bonus = 0
+	for _, text in ipairs(TooltipLines(link)) do
+		if text:find("Fishing", 1, true) then
+			bonus = bonus + (tonumber(text:match("%d+")) or 0)
+		end
+	end
+	return bonus
+end
+
+-- True if the item is a profession tool, a fishing pole, or has a line on its tooltip
+-- that gives a gathering or fishing bonus (including from an enchant).
+local function IsProfessionGear(link)
+	if PROFESSION_TOOLS[(C_Item.GetItemInfoInstant(link))] or IsFishingPole(link) then return true end
+	for _, text in ipairs(TooltipLines(link)) do
+		for _, skill in ipairs(PROFESSION_SKILLS) do
+			if text:find(skill, 1, true) then return true end
+		end
+	end
+	return false
+end
+
 -- Higher score first; on a tie, prefer what's already equipped so we don't swap for nothing.
 local function Better(a, b)
 	if a.score ~= b.score then return a.score > b.score end
@@ -53,11 +123,10 @@ local function FindScale(spec)
 	if PawnCommon and PawnCommon.Scales and PawnCommon.Scales[scale] then return scale end
 end
 
--- Gathers every scoreable item that's equipped or in the bags.
--- Returns the item list and the number of items whose data hasn't loaded yet.
-local function CollectItems(scale)
-	local items, pending = {}, 0
-	local playerLevel = UnitLevel("player")
+-- Finds every piece of gear that's equipped or in the bags, whatever spec it suits.
+-- Returns the gear list and the number of items whose data hasn't loaded yet.
+local function ScanGear()
+	local gear, pending = {}, 0
 
 	local function Add(link, item)
 		if not link or not PawnCanItemHaveStats(link) then return end
@@ -74,15 +143,10 @@ local function CollectItems(scale)
 			return
 		end
 
+		item.link, item.equipLoc, item.minLevel = link, equipLoc, minLevel or 0
 		-- Pawn returns nothing for gear with no stats on it; that's a score of 0, not "loading".
-		local data = PawnGetItemData(link)
-		local score = data and PawnGetSingleValueFromItem(data, scale) or 0
-		-- Pawn scores an item 0 when the spec can't use it. Skip those, and anything too
-		-- high level, unless it's already on (so it still counts as the thing to beat).
-		if not item.equipped and (score <= 0 or (minLevel or 0) > playerLevel) then return end
-
-		item.link, item.score, item.equipLoc = link, score, equipLoc
-		items[#items + 1] = item
+		item.data = PawnGetItemData(link)
+		gear[#gear + 1] = item
 	end
 
 	for slot = 1, LAST_SLOT do
@@ -93,7 +157,30 @@ local function CollectItems(scale)
 			Add(C_Container.GetContainerItemLink(bag, bagSlot), { bag = bag, bagSlot = bagSlot })
 		end
 	end
-	return items, pending
+	return gear, pending
+end
+
+-- A candidate for a plan: a piece of gear with the score it has for one purpose.
+local function MakeItem(piece, score)
+	return {
+		piece = piece, link = piece.link, equipLoc = piece.equipLoc, score = score,
+		equipped = piece.equipped, bag = piece.bag, bagSlot = piece.bagSlot,
+	}
+end
+
+-- Scores the gear for one Pawn scale and returns the items that spec could wear.
+local function ScoreGear(gear, scale)
+	local items = {}
+	local playerLevel = UnitLevel("player")
+	for _, piece in ipairs(gear) do
+		local score = piece.data and PawnGetSingleValueFromItem(piece.data, scale) or 0
+		-- Pawn scores an item 0 when the spec can't use it. Skip those, and anything too
+		-- high level, unless it's already on (so it still counts as the thing to beat).
+		if piece.equipped or (score > 0 and piece.minLevel <= playerLevel) then
+			items[#items + 1] = MakeItem(piece, score)
+		end
+	end
+	return items
 end
 
 -- Puts one or two chosen items into a pair of slots, leaving anything that's already
@@ -113,6 +200,28 @@ local function AssignPair(plan, slot1, slot2, first, second)
 		local slot = free[slot1] and slot1 or slot2
 		plan[slot] = item
 		free[slot] = nil
+	end
+end
+
+-- Files an armor or jewelry item under the slot it goes in.
+-- pools is: first slot -> { secondSlot = n or nil, items = {} }
+local function AddToPool(pools, item)
+	local slot1, slot2 = PawnGetSlotsForItemType(item.equipLoc)
+	if slot1 and slot1 <= LAST_SLOT then
+		pools[slot1] = pools[slot1] or { secondSlot = slot2, items = {} }
+		table.insert(pools[slot1].items, item)
+	end
+end
+
+-- Picks the best item (or best two, for rings and trinkets) from each pool.
+local function AssignPools(plan, pools)
+	for slot1, pool in pairs(pools) do
+		table.sort(pool.items, Better)
+		if pool.secondSlot then
+			AssignPair(plan, slot1, pool.secondSlot, pool.items[1], pool.items[2])
+		else
+			plan[slot1] = pool.items[1]
+		end
 	end
 end
 
@@ -163,7 +272,7 @@ end
 -- Builds the plan: a table of inventory slot -> the item that should be there.
 local function BuildPlan(spec, items)
 	local plan = {}
-	local pools = {} -- first slot -> { secondSlot = n or nil, items = {} }
+	local pools = {}
 	local twoHanders, mains, offs = {}, {}, {}
 	local canDualWield = CanDualWield and CanDualWield()
 
@@ -175,29 +284,42 @@ local function BuildPlan(spec, items)
 			if MAIN_OK[loc] then mains[#mains + 1] = item end
 			if OFF_OK[loc] or (loc == "INVTYPE_WEAPON" and canDualWield) then offs[#offs + 1] = item end
 		else
-			local slot1, slot2 = PawnGetSlotsForItemType(loc)
-			if slot1 and slot1 <= LAST_SLOT then
-				pools[slot1] = pools[slot1] or { secondSlot = slot2, items = {} }
-				table.insert(pools[slot1].items, item)
+			AddToPool(pools, item)
+		end
+	end
+
+	AssignPools(plan, pools)
+	PlanWeapons(plan, spec, twoHanders, mains, offs)
+	return plan
+end
+
+-- Builds the fishing plan: the best fishing pole, plus the highest Fishing bonus for each
+-- armor slot that has one. Slots with no fishing gear are left as they are.
+local function BuildFishingPlan(gear)
+	local plan, pools = {}, {}
+	local playerLevel = UnitLevel("player")
+	local bestPole
+
+	for _, piece in ipairs(gear) do
+		if piece.equipped or piece.minLevel <= playerLevel then
+			local loc = piece.equipLoc
+			local item = MakeItem(piece, FishingBonus(piece.link))
+			if IsFishingPole(piece.link) then
+				if not bestPole or Better(item, bestPole) then bestPole = item end
+			elseif item.score > 0 and not (TWO_HAND[loc] or MAIN_OK[loc] or OFF_OK[loc]) then
+				AddToPool(pools, item)
 			end
 		end
 	end
 
-	for slot1, pool in pairs(pools) do
-		table.sort(pool.items, Better)
-		if pool.secondSlot then
-			AssignPair(plan, slot1, pool.secondSlot, pool.items[1], pool.items[2])
-		else
-			plan[slot1] = pool.items[1]
-		end
-	end
-
-	PlanWeapons(plan, spec, twoHanders, mains, offs)
+	AssignPools(plan, pools)
+	plan[MAINHAND] = bestPole
 	return plan
 end
 
 local function ShowPlan(spec, plan)
 	local total, changes = 0, 0
+	local fmt = spec.fishing and "+%d" or "%.1f"
 	Print(("Best gear for |cffffffff%s|r:"):format(spec.name))
 	for _, entry in ipairs(SLOT_ORDER) do
 		local slot, label = entry[1], entry[2]
@@ -206,18 +328,22 @@ local function ShowPlan(spec, plan)
 		if item then
 			total = total + item.score
 			if item.equipped == slot then
-				print(("  |cff808080%s:|r %s |cff808080%.1f|r"):format(label, item.link, item.score))
+				print(("  |cff808080%s:|r %s |cff808080" .. fmt .. "|r"):format(label, item.link, item.score))
 			else
 				changes = changes + 1
 				local from = item.equipped and "worn elsewhere" or "in bags"
 				local replaces = current and (" replaces " .. current) or ""
-				print(("  |cff40ff40%s:|r %s |cff40ff40%.1f|r (%s)%s"):format(label, item.link, item.score, from, replaces))
+				print(("  |cff40ff40%s:|r %s |cff40ff40" .. fmt .. "|r (%s)%s"):format(label, item.link, item.score, from, replaces))
 			end
 		elseif current and slot == OFFHAND and plan[MAINHAND] and TWO_HAND[plan[MAINHAND].equipLoc] then
 			print(("  |cff808080%s:|r empty (two-hander) - removes %s"):format(label, current))
 		end
 	end
-	print(("  Total score |cffffffff%.1f|r, %d change(s)."):format(total, changes))
+	if spec.fishing and not plan[MAINHAND] then
+		print("  No fishing pole found on you or in your bags.")
+	end
+	local totalLabel = spec.fishing and "Total fishing bonus" or "Total score"
+	print(("  %s |cffffffff" .. fmt .. "|r, %d change(s)."):format(totalLabel, total, changes))
 	return changes
 end
 
@@ -255,17 +381,65 @@ local function EquipPlan(plan)
 	Print(("equipping %d item(s)."):format(#moves))
 end
 
+local SPEC_KEYS = { "arms", "fury", "prot" }
+
 local function Usage()
 	Print("usage:")
 	print("  /mm arms || fury || prot - show the best gear you own for that spec")
 	print("  /mm equip arms || fury || prot - equip it")
+	print("  /mm fishing - show your best fishing gear (/mm equip fishing puts it on)")
+	print("  /mm unused - list gear that isn't in the best set for any spec")
+end
+
+-- Lists the gear that no spec's best set uses.
+local function ShowUnused(gear)
+	local used = {}
+	for _, key in ipairs(SPEC_KEYS) do
+		local spec = SPECS[key]
+		local scale = FindScale(spec)
+		if not scale then
+			Print("couldn't find a Pawn scale for Warrior: " .. spec.name .. ".")
+			return
+		end
+		for _, item in pairs(BuildPlan(spec, ScoreGear(gear, scale))) do
+			used[item.piece] = true
+		end
+	end
+
+	local playerLevel = UnitLevel("player")
+	local count, kept = 0, 0
+	Print("gear not in the best set for Arms, Fury or Protection:")
+	for _, piece in ipairs(gear) do
+		if used[piece] then
+			-- in a set
+		elseif IsProfessionGear(piece.link) then
+			kept = kept + 1
+		else
+			count = count + 1
+			local note = piece.equipped and " |cff808080(worn)|r" or ""
+			if piece.minLevel > playerLevel then
+				note = note .. (" |cffffd100(needs level %d - may be an upgrade later)|r"):format(piece.minLevel)
+			end
+			print("  " .. piece.link .. note)
+		end
+	end
+	if count == 0 then
+		print("  Nothing - every piece is in a set or is profession gear.")
+	else
+		print(("  %d item(s)."):format(count))
+	end
+	if kept > 0 then
+		print(("  Left out %d profession or fishing item(s)."):format(kept))
+	end
 end
 
 local function Run(msg)
-	local spec, equip
+	local spec, equip, unused
 	for word in msg:lower():gmatch("%S+") do
 		if word == "equip" then
 			equip = true
+		elseif word == "unused" then
+			unused = true
 		elseif SPECS[word] then
 			spec = SPECS[word]
 		else
@@ -273,7 +447,7 @@ local function Run(msg)
 			return
 		end
 	end
-	if not spec then
+	if (unused and (spec or equip)) or not (spec or unused) then
 		Usage()
 		return
 	end
@@ -282,27 +456,37 @@ local function Run(msg)
 		Print("Pawn isn't ready yet. Try again in a moment.")
 		return
 	end
-	local scale = FindScale(spec)
-	if not scale then
-		Print("couldn't find a Pawn scale for Warrior: " .. spec.name .. ".")
-		return
-	end
-	if select(3, UnitClass("player")) ~= WARRIOR_CLASS_ID then
+	if not (spec and spec.fishing) and select(3, UnitClass("player")) ~= WARRIOR_CLASS_ID then
 		Print("heads up: you're not a warrior, so this may pick gear you can't wear.")
 	end
 
-	local items, pending = CollectItems(scale)
+	local gear, pending = ScanGear()
 	if pending > 0 then
 		Print(("%d item(s) are still loading. Try again in a second."):format(pending))
 		return
 	end
 
-	local plan = BuildPlan(spec, items)
+	if unused then
+		ShowUnused(gear)
+		return
+	end
+
+	local plan
+	if spec.fishing then
+		plan = BuildFishingPlan(gear)
+	else
+		local scale = FindScale(spec)
+		if not scale then
+			Print("couldn't find a Pawn scale for Warrior: " .. spec.name .. ".")
+			return
+		end
+		plan = BuildPlan(spec, ScoreGear(gear, scale))
+	end
 	local changes = ShowPlan(spec, plan)
 	if equip and changes > 0 then
 		EquipPlan(plan)
 	elseif changes > 0 then
-		print(("  Type |cffffffff/mm equip %s|r to put it on."):format(spec.name:lower():sub(1, 4)))
+		print(("  Type |cffffffff/mm equip %s|r to put it on."):format(spec.command))
 	end
 end
 
