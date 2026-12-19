@@ -3,30 +3,31 @@
 --
 --   /mm               show the best set for your current talent spec
 --   /mm equip         equip it
---   /mm arms          show the best set for Arms
---   /mm equip arms    equip it
+--   /mm <spec>        show the best set for a spec of your class, such as /mm fury
+--   /mm equip <spec>  equip it
 --   /mm fishing       show your best fishing gear (/mm equip fishing puts it on)
 --   /mm unused        list gear that no spec's best set uses
 --
--- Specs: arms, fury, prot
+-- Specs, their stat weights and their weapon preferences all come from Pawn's scales
+-- for your class.
 
 local PREFIX = "|cffc79c6eMikeMod|r: "
-local WARRIOR_CLASS_ID = 1
 local STEP_DELAY = 0.2 -- seconds between item swaps, so item locks can clear
 
--- weapons: how the spec chooses between a two-hander and a main hand + off hand.
---   "2h"   take the two-hander unless a one-hander outscores it on its own
---   "pair" take main hand + off hand (shield) whenever a main hand exists
---   "any"  take whichever has the higher total score
-local SPECS = {
-	arms = { id = 1, name = "Arms", command = "arms", weapons = "2h" },
-	fury = { id = 2, name = "Fury", command = "fury", weapons = "any" },
-	prot = { id = 3, name = "Protection", command = "prot", weapons = "pair" },
-	-- Not a spec: a fishing pole plus anything with a Fishing bonus, ranked by that bonus.
-	fishing = { name = "Fishing", command = "fishing", fishing = true },
+-- Not a spec: a fishing pole plus anything with a Fishing bonus, ranked by that bonus.
+local FISHING = { name = "Fishing", command = "fishing", fishing = true }
+
+-- Which Pawn spec each talent tree stands for, left to right. Classes not listed use
+-- 1, 2, 3. Druids have one Feral tree but two Feral scales (2 damage, 3 tank).
+local DRUID_CLASS_ID = 11
+local TREE_TO_SPEC = { [DRUID_CLASS_ID] = { 1, 2, 4 } }
+
+-- Extra names people use for a spec: class ID -> typed word -> Pawn spec ID.
+local SPEC_ALIASES = {
+	[4] = { combat = 2 },                             -- Rogue: Pawn calls it Outlaw
+	[DRUID_CLASS_ID] = { cat = 2, bear = 3, tank = 3 },
 }
-SPECS.protection = SPECS.prot
-SPECS.fish = SPECS.fishing
+local DUAL_WIELD_SPELL_ID = 674
 
 local MAINHAND, OFFHAND, LAST_SLOT = 16, 17, 18
 
@@ -116,13 +117,54 @@ local function Better(a, b)
 	return (a.equipped and 1 or 0) > (b.equipped and 1 or 0)
 end
 
--- Returns the Pawn scale name for a warrior spec, or nil.
-local function FindScale(spec)
-	local scale = PawnFindScaleForSpec(WARRIOR_CLASS_ID, spec.id)
-	if not scale then
-		scale = PawnGetProviderScaleName("Classic", "WARRIOR" .. spec.id)
+-- Returns the specs Pawn has a scale for on this character's class, in Pawn's order.
+-- Each is { id, name, command, scale, weapons }.
+--   weapons is how the spec chooses between a two-hander and a main hand + off hand,
+--   taken from the scale's "don't show upgrades" setting in Pawn:
+--     "2h"   take the two-hander unless a one-hander outscores it on its own
+--     "pair" take main hand + off hand whenever a main hand exists
+--     "any"  take whichever has the higher total score
+local function GetSpecs()
+	local specs = {}
+	local _, _, classID = UnitClass("player")
+	for id = 1, 4 do
+		local scaleName = PawnFindScaleForSpec(classID, id)
+		local scale = scaleName and PawnCommon.Scales[scaleName]
+		if scale then
+			-- Pawn names its scales "Class: Spec".
+			local name = (scale.LocalizedName or scaleName):match(":%s*(.+)$") or scale.LocalizedName or scaleName
+			specs[#specs + 1] = {
+				id = id,
+				name = name,
+				command = name:lower():gsub("[^%a]", ""),
+				scale = scaleName,
+				weapons = (scale.DoNotShow1HUpgrades and "2h") or (scale.DoNotShow2HUpgrades and "pair") or "any",
+			}
+		end
 	end
-	if PawnCommon and PawnCommon.Scales and PawnCommon.Scales[scale] then return scale end
+	return specs, classID
+end
+
+-- Finds the spec a typed word names: an alias, a spec number, the spec's name, or the
+-- start of exactly one spec's name ("prot" for Protection).
+local function FindSpec(specs, classID, word)
+	local id = (SPEC_ALIASES[classID] or {})[word] or tonumber(word)
+	local found, matches = nil, 0
+	for _, spec in ipairs(specs) do
+		if spec.id == id or spec.command == word then return spec end
+		if spec.command:sub(1, #word) == word then
+			found, matches = spec, matches + 1
+		end
+	end
+	if matches == 1 then return found end
+end
+
+-- Lists spec names for messages, as "Arms, Fury or Protection".
+local function SpecNames(specs)
+	local names = {}
+	for i, spec in ipairs(specs) do names[i] = spec.name end
+	if #names < 2 then return names[1] or "" end
+	return table.concat(names, ", ", 1, #names - 1) .. " or " .. names[#names]
 end
 
 -- Finds every piece of gear that's equipped or in the bags, whatever spec it suits.
@@ -276,7 +318,8 @@ local function BuildPlan(spec, items)
 	local plan = {}
 	local pools = {}
 	local twoHanders, mains, offs = {}, {}, {}
-	local canDualWield = CanDualWield and CanDualWield()
+	local canDualWield = (CanDualWield and CanDualWield())
+		or (IsPlayerSpell and IsPlayerSpell(DUAL_WIELD_SPELL_ID))
 
 	for _, item in ipairs(items) do
 		local loc = item.equipLoc
@@ -383,8 +426,6 @@ local function EquipPlan(plan)
 	Print(("equipping %d item(s)."):format(#moves))
 end
 
-local SPEC_KEYS = { "arms", "fury", "prot" }
-
 -- Returns the points spent in each of the three talent trees, left to right, or nil if
 -- they can't be read.
 --
@@ -434,7 +475,7 @@ end
 
 -- Returns the spec whose talent tree has the most points, and the points per tree.
 -- Returns nil if the talents can't be read or no points are spent.
-local function DetectSpec()
+local function DetectSpec(specs, classID)
 	local points = TalentPointsPerTree()
 	if not points then return end
 	local best = 1
@@ -442,7 +483,11 @@ local function DetectSpec()
 		if points[tree] > points[best] then best = tree end
 	end
 	if points[best] == 0 then return end
-	return SPECS[SPEC_KEYS[best]], points
+
+	local id = (TREE_TO_SPEC[classID] or { 1, 2, 3 })[best]
+	for _, spec in ipairs(specs) do
+		if spec.id == id then return spec, points end
+	end
 end
 
 -- Joins the results of a pcall into one printable string.
@@ -523,38 +568,47 @@ local function Debug()
 		end
 	end
 
-	local spec, points = DetectSpec()
+	say("  CanDualWield is a " .. type(CanDualWield) .. (CanDualWield and (": " .. Results(pcall(CanDualWield))) or "")
+		.. ", knows Dual Wield spell: " .. (IsPlayerSpell and Results(pcall(IsPlayerSpell, DUAL_WIELD_SPELL_ID)) or "can't tell"))
+	if not (PawnCommon and PawnCommon.Scales) then
+		say("  Pawn isn't ready, so no specs to list.")
+		return
+	end
+	local specs, classID = GetSpecs()
+	for _, spec in ipairs(specs) do
+		say(("  spec %d: %s (/mm %s), weapons %s, scale %s"):format(spec.id, spec.name, spec.command, spec.weapons, spec.scale))
+	end
+	local spec, points = DetectSpec(specs, classID)
 	say("  detected spec: " .. (spec and ("%s (%d/%d/%d)"):format(spec.name, points[1], points[2], points[3]) or "none"))
 end
 
-local function Usage()
+local function Usage(specs)
 	Print("usage:")
 	print("  /mm - show the best gear you own for your current talent spec")
 	print("  /mm equip - equip it")
-	print("  /mm arms || fury || prot - show the best gear for a spec you name")
-	print("  /mm equip arms || fury || prot - equip it")
+	print("  /mm <spec> - show the best gear for a spec you name")
+	print("  /mm equip <spec> - equip it")
+	if specs and #specs > 0 then
+		local commands = {}
+		for i, spec in ipairs(specs) do commands[i] = spec.command end
+		print("    your specs: " .. table.concat(commands, ", "))
+	end
 	print("  /mm fishing - show your best fishing gear (/mm equip fishing puts it on)")
 	print("  /mm unused - list gear that isn't in the best set for any spec")
 end
 
 -- Lists the gear that no spec's best set uses.
-local function ShowUnused(gear)
+local function ShowUnused(gear, specs)
 	local used = {}
-	for _, key in ipairs(SPEC_KEYS) do
-		local spec = SPECS[key]
-		local scale = FindScale(spec)
-		if not scale then
-			Print("couldn't find a Pawn scale for Warrior: " .. spec.name .. ".")
-			return
-		end
-		for _, item in pairs(BuildPlan(spec, ScoreGear(gear, scale))) do
+	for _, spec in ipairs(specs) do
+		for _, item in pairs(BuildPlan(spec, ScoreGear(gear, spec.scale))) do
 			used[item.piece] = true
 		end
 	end
 
 	local playerLevel = UnitLevel("player")
 	local count, kept = 0, 0
-	Print("gear not in the best set for Arms, Fury or Protection:")
+	Print(("gear not in the best set for %s:"):format(SpecNames(specs)))
 	for _, piece in ipairs(gear) do
 		if used[piece] then
 			-- in a set
@@ -580,47 +634,51 @@ local function ShowUnused(gear)
 end
 
 local function Run(msg)
+	if msg:lower():find("debug", 1, true) then
+		Debug()
+		return
+	end
+	if not (PawnGetItemData and PawnCommon and PawnCommon.Scales) then
+		Print("Pawn isn't ready yet. Try again in a moment.")
+		return
+	end
+	local specs, classID = GetSpecs()
+
 	local spec, equip, unused
 	for word in msg:lower():gmatch("%S+") do
-		if word == "debug" then
-			Debug()
-			return
-		elseif word == "help" then
-			Usage()
-			return
-		elseif word == "equip" then
+		if word == "equip" then
 			equip = true
 		elseif word == "unused" then
 			unused = true
-		elseif SPECS[word] then
-			spec = SPECS[word]
+		elseif word == "fishing" or word == "fish" then
+			spec = FISHING
 		else
-			Usage()
-			return
+			spec = FindSpec(specs, classID, word)
+			if not spec then
+				-- Covers "help" and anything else we don't recognise.
+				Usage(specs)
+				return
+			end
 		end
 	end
 	if unused and (spec or equip) then
-		Usage()
+		Usage(specs)
+		return
+	end
+	if not (spec and spec.fishing) and #specs == 0 then
+		Print("Pawn has no scales for your class, so there's nothing to score gear with.")
 		return
 	end
 	if not spec and not unused then
 		-- No spec named: use the talent tree with the most points.
 		local points
-		spec, points = DetectSpec()
+		spec, points = DetectSpec(specs, classID)
 		if not spec then
 			Print("couldn't tell your spec from your talents, so name one.")
-			Usage()
+			Usage(specs)
 			return
 		end
 		Print(("your talents are %s (%d/%d/%d)."):format(spec.name, points[1], points[2], points[3]))
-	end
-
-	if not (PawnGetItemData and PawnCommon and PawnCommon.Scales) then
-		Print("Pawn isn't ready yet. Try again in a moment.")
-		return
-	end
-	if not (spec and spec.fishing) and select(3, UnitClass("player")) ~= WARRIOR_CLASS_ID then
-		Print("heads up: you're not a warrior, so this may pick gear you can't wear.")
 	end
 
 	local gear, pending = ScanGear()
@@ -630,7 +688,7 @@ local function Run(msg)
 	end
 
 	if unused then
-		ShowUnused(gear)
+		ShowUnused(gear, specs)
 		return
 	end
 
@@ -638,12 +696,7 @@ local function Run(msg)
 	if spec.fishing then
 		plan = BuildFishingPlan(gear)
 	else
-		local scale = FindScale(spec)
-		if not scale then
-			Print("couldn't find a Pawn scale for Warrior: " .. spec.name .. ".")
-			return
-		end
-		plan = BuildPlan(spec, ScoreGear(gear, scale))
+		plan = BuildPlan(spec, ScoreGear(gear, spec.scale))
 	end
 	local changes = ShowPlan(spec, plan)
 	if equip and changes > 0 then
