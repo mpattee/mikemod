@@ -23,19 +23,39 @@ It looks at what you're wearing and what's in your bags. It doesn't look in the 
 | `/mm fishing` | Shows your best fishing pole and any gear with a Fishing bonus. |
 | `/mm equip fishing` | Equips the fishing gear. |
 | `/mm unused` | Lists gear that isn't in the best set for any spec of your class. |
+| `/mm config` | Opens the settings panel (also under Options > AddOns > MikeMod). |
 | `/mm help` | Lists the commands and the spec names for your class. |
 
 A spec can be typed as its name, the start of its name (`prot`), or its number (`2`). Druids can use `cat` and `bear` for the two Feral scales, and rogues can use `combat`.
+
+## Upgrades on tooltips
+
+Item tooltips get a line for each of your specs that could use the item, saying how much it would raise or lower that spec's set and what it would replace:
+
+```
+MikeMod: Protection upgrade, +12.4, replaces Old Shield
+MikeMod: Fury -31.0, worse than Bonescraper
+```
+
+An item counts as an upgrade for a spec if adding it to everything you own changes that spec's best set and raises the set's total score. Because whole sets are compared, a shield is judged against the shield in your bags even while you're holding a two-hander.
+
+- A negative number is how much the spec's set total would drop if the set used the item anyway.
+- Gear you already own shows which specs' best sets use it.
+- Items above your level show the level they become an upgrade at.
+- Nothing is added during combat.
+
+The settings panel can turn the tooltip lines off, or list every spec, including the ones that can't use the item.
 
 ## How it chooses
 
 - **Scores** come from Pawn's built-in scales for each spec of your class.
 - **Your spec** is the talent tree with the most points. A Feral druid gets the damage (cat) set; ask for `bear` to get the tank set.
 - **Rings and trinkets:** the two highest-scoring items.
-- **Weapons** follow each scale's weapon setting in Pawn:
-  - Specs Pawn treats as two-handed (Arms, Retribution) take the best two-hander, unless a one-hander outscores it on its own.
-  - Specs Pawn treats as one-handed (Protection, rogues) take a main hand and an off hand whenever you have a main-hand weapon.
+- **Weapons** follow a style per spec:
+  - Arms, Retribution and Enhancement take the best two-hander, unless a one-hander outscores it on its own.
+  - Protection (warrior and paladin), Holy paladins and rogues take a main hand and an off hand whenever you have a main-hand weapon. The two Protection specs only take a shield in the off hand, never a weapon.
   - Other specs take whichever totals higher: the two-hander, or main hand plus off hand.
+  - A weapon in the off hand counts at half its score, since it hits for about half damage.
 - **Ranged weapons, wands and relics** go in the ranged slot by score, for classes whose scales score them.
 - **Ties** go to what you're already wearing, so nothing is swapped without a gain.
 - **Fishing** takes the pole with the highest Fishing bonus, then the highest bonus in each other slot. Slots with no fishing gear are left alone.
@@ -49,7 +69,6 @@ A spec can be typed as its name, the start of its name (`prot`), or its number (
 - Rogue off-hand-only weapons are skipped, because Pawn scores those with a separate off-hand scale.
 - It won't swap gear in combat.
 - Equipping a bind-on-equip item binds it. The game asks you to confirm first.
-- When a spec can dual wield, the off-hand weapon counts at its full score, so the choice leans toward dual wielding.
 
 ## Install
 

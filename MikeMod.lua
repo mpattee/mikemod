@@ -7,9 +7,14 @@
 --   /mm equip <spec>  equip it
 --   /mm fishing       show your best fishing gear (/mm equip fishing puts it on)
 --   /mm unused        list gear that no spec's best set uses
+--   /mm config        open the settings panel
 --
 -- Specs, their stat weights and their weapon preferences all come from Pawn's scales
 -- for your class.
+
+-- ns is a table shared by every file in the addon. This file puts the gear-picking
+-- functions on it for Upgrades.lua; Options.lua puts the saved settings on it as ns.db.
+local _, ns = ...
 
 local PREFIX = "|cffc79c6eMikeMod|r: "
 local STEP_DELAY = 0.2 -- seconds between item swaps, so item locks can clear
@@ -28,6 +33,29 @@ local SPEC_ALIASES = {
 	[DRUID_CLASS_ID] = { cat = 2, bear = 3, tank = 3 },
 }
 local DUAL_WIELD_SPELL_ID = 674
+
+-- How each spec chooses between a two-hander and a main hand + off hand:
+--   "2h"   take the two-hander unless a one-hander outscores it on its own, in which
+--          case that one-hander is used with nothing in the off hand
+--   "pair" take main hand + off hand whenever a main hand exists
+--   "any"  take whichever has the higher total score (the default)
+-- Class ID -> Pawn spec ID -> style. Pawn has a setting for this, but on Forever its
+-- scales come without one, so the usual choices are listed here.
+local WEAPON_STYLE = {
+	[1] = { "2h", "any", "pair" },      -- Warrior: Arms, Fury, Protection
+	[2] = { "pair", "pair", "2h" },     -- Paladin: Holy, Protection, Retribution
+	[4] = { "pair", "pair", "pair" },   -- Rogue
+	[7] = { [2] = "2h" },               -- Shaman: Enhancement
+}
+-- Tank specs that hold a shield: they never put a weapon in the off hand.
+local SHIELD_SPECS = {
+	[1] = { [3] = true }, -- Warrior: Protection
+	[2] = { [2] = true }, -- Paladin: Protection
+}
+-- A weapon in the off hand hits for about half damage, so it counts for half its score.
+-- Without this, two one-handers nearly always outscore a two-hander.
+local OFF_HAND_WEAPON = { INVTYPE_WEAPON = true, INVTYPE_WEAPONOFFHAND = true }
+local OFF_HAND_WEAPON_WEIGHT = 0.5
 
 local MAINHAND, OFFHAND, LAST_SLOT = 16, 17, 18
 
@@ -118,12 +146,8 @@ local function Better(a, b)
 end
 
 -- Returns the specs Pawn has a scale for on this character's class, in Pawn's order.
--- Each is { id, name, command, scale, weapons }.
---   weapons is how the spec chooses between a two-hander and a main hand + off hand,
---   taken from the scale's "don't show upgrades" setting in Pawn:
---     "2h"   take the two-hander unless a one-hander outscores it on its own
---     "pair" take main hand + off hand whenever a main hand exists
---     "any"  take whichever has the higher total score
+-- Each is { id, name, command, scale, weapons, shield }: weapons is the spec's style from
+-- WEAPON_STYLE, or Pawn's own setting where it has one; shield is true for SHIELD_SPECS.
 local function GetSpecs()
 	local specs = {}
 	local _, _, classID = UnitClass("player")
@@ -138,7 +162,9 @@ local function GetSpecs()
 				name = name,
 				command = name:lower():gsub("[^%a]", ""),
 				scale = scaleName,
-				weapons = (scale.DoNotShow1HUpgrades and "2h") or (scale.DoNotShow2HUpgrades and "pair") or "any",
+				weapons = (WEAPON_STYLE[classID] or {})[id]
+					or (scale.DoNotShow1HUpgrades and "2h") or (scale.DoNotShow2HUpgrades and "pair") or "any",
+				shield = (SHIELD_SPECS[classID] or {})[id] or false,
 			}
 		end
 	end
@@ -167,6 +193,13 @@ local function SpecNames(specs)
 	return table.concat(names, ", ", 1, #names - 1) .. " or " .. names[#names]
 end
 
+-- True for gear that goes in a slot we manage; false for gems, consumables and so on.
+local function IsManagedGear(equipLoc)
+	if TWO_HAND[equipLoc] or MAIN_OK[equipLoc] or OFF_OK[equipLoc] then return true end
+	local gearSlot = PawnGetSlotsForItemType(equipLoc)
+	return gearSlot ~= nil and gearSlot <= LAST_SLOT
+end
+
 -- Finds every piece of gear that's equipped or in the bags, whatever spec it suits.
 -- Returns the gear list and the number of items whose data hasn't loaded yet.
 local function ScanGear()
@@ -175,10 +208,7 @@ local function ScanGear()
 	local function Add(link, item)
 		if not link or not PawnCanItemHaveStats(link) then return end
 		local _, _, _, equipLoc = C_Item.GetItemInfoInstant(link)
-		-- Only gear that goes in a slot we manage; this drops gems, consumables and so on.
-		local isWeapon = TWO_HAND[equipLoc] or MAIN_OK[equipLoc] or OFF_OK[equipLoc]
-		local gearSlot = PawnGetSlotsForItemType(equipLoc)
-		if not isWeapon and not (gearSlot and gearSlot <= LAST_SLOT) then return end
+		if not IsManagedGear(equipLoc) then return end
 
 		-- No name means the client hasn't loaded the item yet.
 		local name, _, _, _, minLevel = C_Item.GetItemInfo(link)
@@ -275,6 +305,11 @@ local function PlanWeapons(plan, spec, twoHanders, mains, offs)
 	table.sort(mains, Better)
 	table.sort(offs, Better)
 
+	-- A two-hander spec that owns a two-hander only weighs it against a one-hander on its
+	-- own. Adding an off hand to that comparison would let one-hander + shield win on
+	-- total score, which isn't how those specs are played.
+	if spec.weapons == "2h" and twoHanders[1] then offs = {} end
+
 	-- Best main + off combination. The same item can be in both lists (a one-hander when
 	-- dual wielding), so try the top two of each and skip pairing an item with itself.
 	local bestMain, bestOff, bestPairScore
@@ -282,7 +317,7 @@ local function PlanWeapons(plan, spec, twoHanders, mains, offs)
 		local main = mains[i]
 		local off
 		for j = 1, math.min(2, #offs) do
-			if offs[j] ~= main then off = offs[j] break end
+			if offs[j].piece ~= main.piece then off = offs[j] break end
 		end
 		local total = main.score + (off and off.score or 0)
 		if not bestPairScore or total > bestPairScore then
@@ -297,7 +332,7 @@ local function PlanWeapons(plan, spec, twoHanders, mains, offs)
 	elseif not bestMain then
 		useTwoHander = true
 	elseif spec.weapons == "2h" then
-		useTwoHander = twoHander.score >= mains[1].score
+		useTwoHander = twoHander.score >= bestPairScore
 	elseif spec.weapons == "pair" then
 		useTwoHander = false
 	else
@@ -311,6 +346,15 @@ local function PlanWeapons(plan, spec, twoHanders, mains, offs)
 		plan[MAINHAND] = bestMain
 		plan[OFFHAND] = bestOff
 	end
+end
+
+-- Returns a copy of a weapon as it would count in the off hand.
+local function OffHandCopy(item)
+	local copy = {}
+	for key, value in pairs(item) do copy[key] = value end
+	copy.score = item.score * OFF_HAND_WEAPON_WEIGHT
+	copy.offHandWeapon = true
+	return copy
 end
 
 -- Builds the plan: a table of inventory slot -> the item that should be there.
@@ -327,7 +371,11 @@ local function BuildPlan(spec, items)
 			twoHanders[#twoHanders + 1] = item
 		elseif MAIN_OK[loc] or OFF_OK[loc] then
 			if MAIN_OK[loc] then mains[#mains + 1] = item end
-			if OFF_OK[loc] or (loc == "INVTYPE_WEAPON" and canDualWield) then offs[#offs + 1] = item end
+			if not OFF_HAND_WEAPON[loc] then
+				offs[#offs + 1] = item -- a shield or held item
+			elseif canDualWield and not spec.shield then
+				offs[#offs + 1] = OffHandCopy(item)
+			end
 		else
 			AddToPool(pools, item)
 		end
@@ -372,13 +420,14 @@ local function ShowPlan(spec, plan)
 		local current = GetInventoryItemLink("player", slot)
 		if item then
 			total = total + item.score
+			local half = item.offHandWeapon and " |cff808080(off-hand weapon, counted at half)|r" or ""
 			if item.equipped == slot then
-				print(("  |cff808080%s:|r %s |cff808080" .. fmt .. "|r"):format(label, item.link, item.score))
+				print(("  |cff808080%s:|r %s |cff808080" .. fmt .. "|r%s"):format(label, item.link, item.score, half))
 			else
 				changes = changes + 1
 				local from = item.equipped and "worn elsewhere" or "in bags"
 				local replaces = current and (" replaces " .. current) or ""
-				print(("  |cff40ff40%s:|r %s |cff40ff40" .. fmt .. "|r (%s)%s"):format(label, item.link, item.score, from, replaces))
+				print(("  |cff40ff40%s:|r %s |cff40ff40" .. fmt .. "|r (%s)%s"):format(label, item.link, item.score, from, replaces) .. half)
 			end
 		elseif current and slot == OFFHAND and plan[MAINHAND] and TWO_HAND[plan[MAINHAND].equipLoc] then
 			print(("  |cff808080%s:|r empty (two-hander) - removes %s"):format(label, current))
@@ -503,16 +552,17 @@ end
 -- /mm debug: prints what the client's talent APIs return, to work out how to read
 -- the points spent in each talent tree on this client.
 local function Debug()
-	-- Print each line and keep a copy in MikeModDebug, which the game saves to disk on
-	-- /reload or logout, so the output can be read from the SavedVariables file.
+	-- Print each line and keep a copy in the saved settings, which the game writes to disk
+	-- on /reload or logout, so the output can be read from the SavedVariables file.
 	local lines = {}
 	local function say(text)
 		print(text)
 		lines[#lines + 1] = text
 	end
-	MikeModDebug = lines
+	if ns.db then ns.db.debugLog = lines end
 	say(PREFIX .. "talent API check (also saved to disk on /reload):")
 	say("  class: " .. Results(pcall(UnitClass, "player")))
+	if ns.DebugTiming then ns.DebugTiming(say) end
 
 	say("  GetNumTalentTabs is a " .. type(GetNumTalentTabs) .. ", GetTalentTabInfo is a " .. type(GetTalentTabInfo))
 	if type(GetNumTalentTabs) == "function" then
@@ -576,7 +626,8 @@ local function Debug()
 	end
 	local specs, classID = GetSpecs()
 	for _, spec in ipairs(specs) do
-		say(("  spec %d: %s (/mm %s), weapons %s, scale %s"):format(spec.id, spec.name, spec.command, spec.weapons, spec.scale))
+		say(("  spec %d: %s (/mm %s), weapons %s%s, scale %s"):format(spec.id, spec.name, spec.command, spec.weapons,
+			spec.shield and " with shield" or "", spec.scale))
 	end
 	local spec, points = DetectSpec(specs, classID)
 	say("  detected spec: " .. (spec and ("%s (%d/%d/%d)"):format(spec.name, points[1], points[2], points[3]) or "none"))
@@ -595,6 +646,7 @@ local function Usage(specs)
 	end
 	print("  /mm fishing - show your best fishing gear (/mm equip fishing puts it on)")
 	print("  /mm unused - list gear that isn't in the best set for any spec")
+	print("  /mm config - open the settings panel")
 end
 
 -- Lists the gear that no spec's best set uses.
@@ -634,8 +686,12 @@ local function ShowUnused(gear, specs)
 end
 
 local function Run(msg)
-	if msg:lower():find("debug", 1, true) then
+	local command = msg:lower():match("^%s*(%S+)%s*$")
+	if command == "debug" then
 		Debug()
+		return
+	elseif command == "config" or command == "options" or command == "settings" then
+		ns.OpenOptions()
 		return
 	end
 	if not (PawnGetItemData and PawnCommon and PawnCommon.Scales) then
@@ -705,6 +761,15 @@ local function Run(msg)
 		print(("  Type |cffffffff/mm equip %s|r to put it on."):format(spec.command))
 	end
 end
+
+ns.PREFIX = PREFIX
+ns.Print = Print
+ns.IsManagedGear = IsManagedGear
+ns.ScanGear = ScanGear
+ns.ScoreGear = ScoreGear
+ns.MakeItem = MakeItem
+ns.BuildPlan = BuildPlan
+ns.GetSpecs = GetSpecs
 
 SLASH_MIKEMOD1 = "/mm"
 SLASH_MIKEMOD2 = "/mikemod"

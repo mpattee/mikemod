@@ -1,9 +1,11 @@
 ## Interface: 16001
 ## Title: MikeMod
 ## Notes: Finds and equips your best gear for a spec, using Pawn scores.
-## Version: 0.1.0
+## Version: 0.2.0
 ## Dependencies: Pawn
-## SavedVariables: MikeModDebug
+## SavedVariables: MikeModDB
 ## Category: Equipment
 
 MikeMod.lua
+Upgrades.lua
+Options.lua
