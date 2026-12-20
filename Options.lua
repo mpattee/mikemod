@@ -18,6 +18,12 @@ local SETTINGS = {
 		name = "List every spec on tooltips",
 		tooltip = "Lists each of your specs on the tooltip, including the ones that can't use the item at all. When off, only the specs that could wear it are listed.",
 	},
+	{
+		key = "setWarnings",
+		default = true,
+		name = "Warn about set bonuses",
+		tooltip = "Says when a set of gear or an upgrade would break or complete a set bonus. Scores don't count set bonuses, so this is a warning only: it doesn't change which gear is chosen.",
+	},
 }
 
 local category

@@ -94,8 +94,9 @@ local ITEM_CLASS_WEAPON, WEAPON_SUBCLASS_FISHING_POLE = 2, 20
 
 local scanTooltip = CreateFrame("GameTooltip", "MikeModScanTooltip", nil, "GameTooltipTemplate")
 
--- Returns the text of each tooltip line for an item, leaving out its name.
-local function TooltipLines(link)
+-- Returns the text of tooltip lines for an item, leaving out its name: every line if
+-- all is true, otherwise only the lines that could be a skill bonus.
+local function TooltipLines(link, all)
 	local lines = {}
 	scanTooltip:SetOwner(UIParent, "ANCHOR_NONE")
 	scanTooltip:ClearLines()
@@ -104,8 +105,8 @@ local function TooltipLines(link)
 		local line = _G["MikeModScanTooltipTextLeft" .. i]
 		local text = line and line:GetText()
 		-- A skill name with a number is a bonus ("Fishing +5"); "Requires Mining (100)" is not.
-		if text and text:find("%d") and not text:find("^Requires") then
-			lines[#lines + 1] = text
+		if text and (all or (text:find("%d") and not text:find("^Requires"))) then
+			lines[#lines + 1] = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
 		end
 	end
 	return lines
@@ -778,8 +779,12 @@ local function Run(msg)
 	-- Bank gear can only be put on while the bank is open. Away from it, equipping uses
 	-- the best of what's on you, so you don't end up in half of a set.
 	local bankOpen = ns.BankIsOpen()
-	local plan = PlanFor((equip and not bankOpen) and CarriedGear(gear) or gear)
+	local pieces = (equip and not bankOpen) and CarriedGear(gear) or gear
+	local plan = PlanFor(pieces)
 	local changes, fromBank = ShowPlan(spec, plan)
+	if ns.db.setWarnings and not spec.fishing then
+		for _, line in ipairs(ns.SetNotes(pieces, plan)) do print("  " .. line) end
+	end
 	if equip then
 		if changes > 0 then EquipPlan(plan) end
 		if not bankOpen then
@@ -805,6 +810,7 @@ end
 ns.PREFIX = PREFIX
 ns.Print = Print
 ns.IsManagedGear = IsManagedGear
+ns.TooltipLines = TooltipLines
 ns.ScanGear = ScanGear
 ns.ScoreGear = ScoreGear
 ns.MakeItem = MakeItem

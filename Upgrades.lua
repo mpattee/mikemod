@@ -13,12 +13,14 @@ local _, ns = ...
 local GREEN = { 0.25, 1, 0.25 }
 local GREY = { 0.5, 0.5, 0.5 }
 local RED = { 1, 0.45, 0.45 }
+local YELLOW = { 1, 0.82, 0 }
 local MIN_GAIN = 0.005 -- score gains smaller than this are rounding noise
 local FORCE_BONUS = 1000000 -- added to an item's score to make a set use it; see Evaluate
 
 -- The cached sets, or nil when they need rebuilding:
 --   specs    the class's specs
---   sets     per spec index: { items, plan, total, inPlan = { [link] = true } }
+--   sets     per spec index: { items, plan, total, inPlan = { [link] = true },
+--            setCounts = pieces of each item set in the plan }
 --   owned    { [link] = true } for gear that's equipped, in the bags or in the bank
 --   results  { [link] = answer } for items already evaluated; false means "not gear"
 --   level    player level when built
@@ -53,7 +55,8 @@ local function Rebuild()
 		local plan = ns.BuildPlan(spec, items)
 		local inPlan = {}
 		for _, item in pairs(plan) do inPlan[item.link] = true end
-		built.sets[i] = { items = items, plan = plan, total = PlanTotal(plan), inPlan = inPlan }
+		built.sets[i] = { items = items, plan = plan, total = PlanTotal(plan), inPlan = inPlan,
+			setCounts = ns.SetCounts(plan) }
 	end
 
 	local elapsed = debugprofilestop() - started
@@ -88,12 +91,14 @@ end
 --   false                                   it isn't gear we manage
 --   nil                                     it hasn't loaded yet; ask again later
 --   { owned = true, specs = { names } }     you have it; the specs whose best set uses it
---   { needsLevel = n or nil, specs = { { name, gain, versus } } }
+--   { needsLevel = n or nil, specs = { { name, gain, versus, setChanges } } }
 --                                           you don't. gain is how much the spec's set total
 --                                           would change if the set used the item: positive
 --                                           for an upgrade, zero or negative otherwise, and
 --                                           nil if the spec can't use the item at all.
 --                                           versus is what it would push out of the set.
+--                                           setChanges, on an upgrade, is what the swap does
+--                                           to set bonuses (see ns.SetChanges).
 local function Evaluate(built, link)
 	if built.owned[link] then
 		local names = {}
@@ -129,6 +134,7 @@ local function Evaluate(built, link)
 			if UsesPiece(plan, piece) and gain > MIN_GAIN then
 				entry.gain = gain
 				entry.versus = DroppedFrom(set.plan, plan)
+				entry.setChanges = ns.SetChanges(set.setCounts, ns.SetCounts(plan))
 			else
 				-- Not an upgrade. To say how much worse it is, make the set use it anyway by
 				-- giving it an enormous score, then add the set up with its real score.
@@ -173,6 +179,16 @@ local function Render(tooltip, result)
 		if entry.gain and entry.gain > MIN_GAIN then
 			lines = lines + 1
 			AddLine(tooltip, ("%s upgrade%s, +%.1f, replaces %s"):format(entry.name, levelNote, entry.gain, versus), GREEN)
+			-- The score doesn't count set bonuses, so say when the swap changes one.
+			for _, change in ipairs(ns.db.setWarnings and entry.setChanges or {}) do
+				if change.kind == "lost" then
+					AddLine(tooltip, ("%s: breaks the %d-piece bonus of %s"):format(entry.name, change.threshold, change.set), RED)
+				elseif change.kind == "maybe" then
+					AddLine(tooltip, ("%s: may break a set bonus of %s"):format(entry.name, change.set), YELLOW)
+				else
+					AddLine(tooltip, ("%s: completes the %d-piece bonus of %s"):format(entry.name, change.threshold, change.set), GREEN)
+				end
+			end
 		elseif entry.gain and entry.gain < -MIN_GAIN then
 			lines = lines + 1
 			AddLine(tooltip, ("%s %.1f, worse than %s"):format(entry.name, entry.gain, versus), RED)

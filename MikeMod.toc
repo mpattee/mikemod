@@ -9,5 +9,6 @@
 
 MikeMod.lua
 Bank.lua
+Sets.lua
 Upgrades.lua
 Options.lua

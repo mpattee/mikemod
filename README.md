@@ -36,6 +36,15 @@ The game only lets addons see the bank while it's open, so MikeMod remembers wha
 - `/mm equip` at the bank equips from the bank too. Away from the bank it equips the best of what's on you, and tells you if the bank has something better.
 - Only your character's own bank is read, not an account-wide one.
 
+## Set bonuses
+
+Pawn scores stats only, so set bonuses don't count when gear is chosen. MikeMod warns you instead:
+
+- `/mm` says when the set it shows would break a bonus you have now, when it completes one, and when you own enough pieces for a bonus it passes up.
+- An upgrade on a tooltip gets an extra line if the swap would break or complete a bonus.
+
+A bonus you're already wearing doesn't show how many pieces it needs, so MikeMod learns that the first time it sees the bonus on a set you aren't wearing enough of. Until then it says a change "may" break the bonus. The warnings can be turned off in the settings panel.
+
 ## Upgrades on tooltips
 
 Item tooltips get a line for each of your specs that could use the item, saying how much it would raise or lower that spec's set and what it would replace:
@@ -72,6 +81,7 @@ The settings panel can turn the tooltip lines off, or list every spec, including
 ## Limits
 
 - Only warriors have been tested in the game so far.
+- Set bonuses are warned about, not scored. The best set can still break one.
 - It checks an item's level requirement, but not whether you've trained that weapon or armor type. The game refuses anything you can't use.
 - Warriors' ranged slot is left alone, because Pawn's warrior scales don't score ranged weapons.
 - Rogue off-hand-only weapons are skipped, because Pawn scores those with a separate off-hand scale.
