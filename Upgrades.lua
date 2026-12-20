@@ -5,7 +5,7 @@
 -- slots, is what makes a shield comparable when you're holding a two-hander.
 --
 -- Tooltips are shown constantly, so the work is cached:
---   - each spec's best set is built once, and thrown away when bags or gear change
+--   - each spec's best set is built once, and thrown away when bags, bank or gear change
 --   - each item's answer is kept until then, so hovering it again costs nothing
 
 local _, ns = ...
@@ -19,7 +19,7 @@ local FORCE_BONUS = 1000000 -- added to an item's score to make a set use it; se
 -- The cached sets, or nil when they need rebuilding:
 --   specs    the class's specs
 --   sets     per spec index: { items, plan, total, inPlan = { [link] = true } }
---   owned    { [link] = true } for gear that's equipped or in the bags
+--   owned    { [link] = true } for gear that's equipped, in the bags or in the bank
 --   results  { [link] = answer } for items already evaluated; false means "not gear"
 --   level    player level when built
 local cache
@@ -251,6 +251,9 @@ local frame = CreateFrame("Frame")
 frame:RegisterEvent("BAG_UPDATE_DELAYED")
 frame:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
 frame:RegisterEvent("PLAYER_LEVEL_UP")
+frame:RegisterEvent("BANKFRAME_OPENED")
+frame:RegisterEvent("BANKFRAME_CLOSED")
+frame:RegisterEvent("PLAYERBANKSLOTS_CHANGED")
 frame:SetScript("OnEvent", function() cache = nil end)
 
 -- Adds the tooltip timings to /mm debug.

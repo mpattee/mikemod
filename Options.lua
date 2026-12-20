@@ -10,7 +10,7 @@ local SETTINGS = {
 		key = "tooltipUpgrades",
 		default = true,
 		name = "Show upgrades on item tooltips",
-		tooltip = "Adds a line to item tooltips saying which of your specs an item would be an upgrade for, counting the gear in your bags as well as what you're wearing.",
+		tooltip = "Adds a line to item tooltips saying which of your specs an item would be an upgrade for, counting the gear in your bags and bank as well as what you're wearing.",
 	},
 	{
 		key = "tooltipAllSpecs",

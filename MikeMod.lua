@@ -1,5 +1,5 @@
--- MikeMod: pick the best gear for a spec out of what you're wearing and carrying,
--- scored by Pawn.
+-- MikeMod: pick the best gear for a spec out of what you're wearing, carrying and
+-- keeping in the bank, scored by Pawn.
 --
 --   /mm               show the best set for your current talent spec
 --   /mm equip         equip it
@@ -139,10 +139,12 @@ local function IsProfessionGear(link)
 	return false
 end
 
--- Higher score first; on a tie, prefer what's already equipped so we don't swap for nothing.
+-- Higher score first. On a tie, prefer what's already equipped so we don't swap for
+-- nothing, and what's in the bags over what's in the bank so we don't send you there.
 local function Better(a, b)
 	if a.score ~= b.score then return a.score > b.score end
-	return (a.equipped and 1 or 0) > (b.equipped and 1 or 0)
+	local function Closeness(item) return item.equipped and 2 or item.bank and 0 or 1 end
+	return Closeness(a) > Closeness(b)
 end
 
 -- Returns the specs Pawn has a scale for on this character's class, in Pawn's order.
@@ -200,7 +202,8 @@ local function IsManagedGear(equipLoc)
 	return gearSlot ~= nil and gearSlot <= LAST_SLOT
 end
 
--- Finds every piece of gear that's equipped or in the bags, whatever spec it suits.
+-- Finds every piece of gear that's equipped, in the bags or in the bank, whatever spec
+-- it suits. Bank gear has bank = true, and a bag and slot only while the bank is open.
 -- Returns the gear list and the number of items whose data hasn't loaded yet.
 local function ScanGear()
 	local gear, pending = {}, 0
@@ -231,14 +234,27 @@ local function ScanGear()
 			Add(C_Container.GetContainerItemLink(bag, bagSlot), { bag = bag, bagSlot = bagSlot })
 		end
 	end
+	local bank, bankOpen = ns.BankItems()
+	for _, entry in ipairs(bank) do
+		Add(entry.link, bankOpen and { bank = true, bag = entry.bag, bagSlot = entry.slot } or { bank = true })
+	end
 	return gear, pending
+end
+
+-- Returns the gear that's on you: everything but what's in the bank.
+local function CarriedGear(gear)
+	local carried = {}
+	for _, piece in ipairs(gear) do
+		if not piece.bank then carried[#carried + 1] = piece end
+	end
+	return carried
 end
 
 -- A candidate for a plan: a piece of gear with the score it has for one purpose.
 local function MakeItem(piece, score)
 	return {
 		piece = piece, link = piece.link, equipLoc = piece.equipLoc, score = score,
-		equipped = piece.equipped, bag = piece.bag, bagSlot = piece.bagSlot,
+		equipped = piece.equipped, bag = piece.bag, bagSlot = piece.bagSlot, bank = piece.bank,
 	}
 end
 
@@ -410,8 +426,10 @@ local function BuildFishingPlan(gear)
 	return plan
 end
 
+-- Prints a plan. Returns how many slots it changes, and how many of those need an item
+-- from the bank.
 local function ShowPlan(spec, plan)
-	local total, changes = 0, 0
+	local total, changes, fromBank = 0, 0, 0
 	local fmt = spec.fishing and "+%d" or "%.1f"
 	Print(("Best gear for |cffffffff%s|r:"):format(spec.name))
 	for _, entry in ipairs(SLOT_ORDER) do
@@ -425,7 +443,8 @@ local function ShowPlan(spec, plan)
 				print(("  |cff808080%s:|r %s |cff808080" .. fmt .. "|r%s"):format(label, item.link, item.score, half))
 			else
 				changes = changes + 1
-				local from = item.equipped and "worn elsewhere" or "in bags"
+				if item.bank then fromBank = fromBank + 1 end
+				local from = item.equipped and "worn elsewhere" or item.bank and "in bank" or "in bags"
 				local replaces = current and (" replaces " .. current) or ""
 				print(("  |cff40ff40%s:|r %s |cff40ff40" .. fmt .. "|r (%s)%s"):format(label, item.link, item.score, from, replaces) .. half)
 			end
@@ -434,11 +453,11 @@ local function ShowPlan(spec, plan)
 		end
 	end
 	if spec.fishing and not plan[MAINHAND] then
-		print("  No fishing pole found on you or in your bags.")
+		print("  No fishing pole found on you, in your bags or in your bank.")
 	end
 	local totalLabel = spec.fishing and "Total fishing bonus" or "Total score"
 	print(("  %s |cffffffff" .. fmt .. "|r, %d change(s)."):format(totalLabel, total, changes))
-	return changes
+	return changes, fromBank
 end
 
 local function EquipPlan(plan)
@@ -449,7 +468,10 @@ local function EquipPlan(plan)
 
 	local moves = {}
 	for slot, item in pairs(plan) do
-		if item.equipped ~= slot then moves[#moves + 1] = { slot = slot, item = item } end
+		-- Bank gear has no bag while the bank is closed, so there's nothing to pick up.
+		if item.equipped ~= slot and (item.equipped or item.bag) then
+			moves[#moves + 1] = { slot = slot, item = item }
+		end
 	end
 	table.sort(moves, function(a, b) return a.slot < b.slot end)
 
@@ -635,7 +657,7 @@ end
 
 local function Usage(specs)
 	Print("usage:")
-	print("  /mm - show the best gear you own for your current talent spec")
+	print("  /mm - show the best gear you own for your current talent spec, bank included")
 	print("  /mm equip - equip it")
 	print("  /mm <spec> - show the best gear for a spec you name")
 	print("  /mm equip <spec> - equip it")
@@ -668,7 +690,7 @@ local function ShowUnused(gear, specs)
 			kept = kept + 1
 		else
 			count = count + 1
-			local note = piece.equipped and " |cff808080(worn)|r" or ""
+			local note = piece.equipped and " |cff808080(worn)|r" or piece.bank and " |cff808080(in bank)|r" or ""
 			if piece.minLevel > playerLevel then
 				note = note .. (" |cffffd100(needs level %d - may be an upgrade later)|r"):format(piece.minLevel)
 			end
@@ -748,17 +770,35 @@ local function Run(msg)
 		return
 	end
 
-	local plan
-	if spec.fishing then
-		plan = BuildFishingPlan(gear)
-	else
-		plan = BuildPlan(spec, ScoreGear(gear, spec.scale))
+	local function PlanFor(pieces)
+		if spec.fishing then return BuildFishingPlan(pieces) end
+		return BuildPlan(spec, ScoreGear(pieces, spec.scale))
 	end
-	local changes = ShowPlan(spec, plan)
-	if equip and changes > 0 then
-		EquipPlan(plan)
+
+	-- Bank gear can only be put on while the bank is open. Away from it, equipping uses
+	-- the best of what's on you, so you don't end up in half of a set.
+	local bankOpen = ns.BankIsOpen()
+	local plan = PlanFor((equip and not bankOpen) and CarriedGear(gear) or gear)
+	local changes, fromBank = ShowPlan(spec, plan)
+	if equip then
+		if changes > 0 then EquipPlan(plan) end
+		if not bankOpen then
+			local better = 0
+			for slot, item in pairs(PlanFor(gear)) do
+				if item.bank and item.equipped ~= slot then better = better + 1 end
+			end
+			if better > 0 then
+				print(("  Your bank has better gear for %d slot(s). Open it and run this again to equip that too."):format(better))
+			end
+		end
 	elseif changes > 0 then
 		print(("  Type |cffffffff/mm equip %s|r to put it on."):format(spec.command))
+		if fromBank > 0 and not bankOpen then
+			print("  Gear in the bank is only equipped while the bank is open.")
+		end
+	end
+	if not ns.BankSeen() then
+		print("  Your bank hasn't been read yet. Open it once to include its gear.")
 	end
 end
 

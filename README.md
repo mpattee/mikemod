@@ -2,7 +2,7 @@
 
 A World of Warcraft: Forever addon that finds the best gear you own for your spec and puts it on, using [Pawn](https://www.curseforge.com/wow/addons/pawn) scores.
 
-It looks at what you're wearing and what's in your bags. It doesn't look in the bank.
+It looks at what you're wearing, what's in your bags and what's in your bank.
 
 ## Requirements
 
@@ -27,6 +27,14 @@ It looks at what you're wearing and what's in your bags. It doesn't look in the 
 | `/mm help` | Lists the commands and the spec names for your class. |
 
 A spec can be typed as its name, the start of its name (`prot`), or its number (`2`). Druids can use `cat` and `bear` for the two Feral scales, and rogues can use `combat`.
+
+## The bank
+
+The game only lets addons see the bank while it's open, so MikeMod remembers what was in it the last time you opened it. Open the bank once on each character to get started.
+
+- Sets, tooltips and `/mm unused` all count bank gear. `/mm` and `/mm unused` mark it `(in bank)`.
+- `/mm equip` at the bank equips from the bank too. Away from the bank it equips the best of what's on you, and tells you if the bank has something better.
+- Only your character's own bank is read, not an account-wide one.
 
 ## Upgrades on tooltips
 

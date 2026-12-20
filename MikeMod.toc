@@ -4,8 +4,10 @@
 ## Version: 0.2.0
 ## Dependencies: Pawn
 ## SavedVariables: MikeModDB
+## SavedVariablesPerCharacter: MikeModCharDB
 ## Category: Equipment
 
 MikeMod.lua
+Bank.lua
 Upgrades.lua
 Options.lua
