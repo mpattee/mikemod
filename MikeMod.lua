@@ -439,6 +439,19 @@ local function PlanValue(plan, spec)
 	return PlanTotal(plan) + (ns.ScoredBonuses(plan, spec.scale))
 end
 
+-- Returns the score of the gear you have on, counted the way a plan's is. items is the
+-- spec's scored gear.
+local function WornValue(spec, items)
+	local worn = {}
+	for _, item in ipairs(items) do
+		if item.equipped then
+			local offHandWeapon = item.equipped == OFFHAND and OFF_HAND_WEAPON[item.equipLoc]
+			worn[item.equipped] = offHandWeapon and OffHandCopy(item) or item
+		end
+	end
+	return PlanValue(worn, spec)
+end
+
 -- Changes a plan to wear at least count pieces of an item set, giving up as little score
 -- as it can. forced is the pieces the plan was already made to use. Returns the new plan
 -- and the pieces it's made to use, or nothing if the set can't be worn that way or the
@@ -547,9 +560,10 @@ local function BuildFishingPlan(gear)
 	return plan
 end
 
--- Prints a plan. Returns how many slots it changes, and how many of those need an item
+-- Prints a plan. items is the scored gear it was built from (not used for fishing).
+-- Returns how many slots it changes, and how many of those need an item
 -- from the bank.
-local function ShowPlan(spec, plan)
+local function ShowPlan(spec, plan, items)
 	local total, changes, fromBank = 0, 0, 0
 	local fmt = spec.fishing and "+%d" or "%.1f"
 	Print(("Best gear for |cffffffff%s|r:"):format(spec.name))
@@ -586,6 +600,10 @@ local function ShowPlan(spec, plan)
 	end
 	local totalLabel = spec.fishing and "Total fishing bonus" or "Total score"
 	print(("  %s |cffffffff" .. fmt .. "|r, %d change(s)."):format(totalLabel, total, changes))
+	if not spec.fishing and changes > 0 then
+		local worn = WornValue(spec, items)
+		print(("  Wearing now |cffffffff%.1f|r (best is %+.1f)."):format(worn, total - worn))
+	end
 	return changes, fromBank
 end
 
@@ -913,7 +931,7 @@ local function Run(msg)
 	local bankOpen = ns.BankIsOpen()
 	local pieces = (equip and not bankOpen) and CarriedGear(gear) or gear
 	local plan, items, forced = PlanFor(pieces)
-	local changes, fromBank = ShowPlan(spec, plan)
+	local changes, fromBank = ShowPlan(spec, plan, items)
 	if ns.db.setWarnings and not spec.fishing then
 		for _, line in ipairs(ns.SetNotes(spec, items, plan, forced)) do print("  " .. line) end
 	end
@@ -948,6 +966,7 @@ ns.ScoreGear = ScoreGear
 ns.MakeItem = MakeItem
 ns.BuildPlan = BuildPlan
 ns.SetCost = SetCost
+ns.WornValue = WornValue
 ns.GetSpecs = GetSpecs
 
 SLASH_MIKEMOD1 = "/mm"

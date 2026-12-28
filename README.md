@@ -48,7 +48,9 @@ Passes up set bonus: Battlegear of Might (5), -11.0 to wear
 MikeMod: Arms: breaks Battlegear of Might (5)
 ```
 
-The number in brackets is the pieces the bonus needs. "To wear" is the score the set would lose by wearing that many pieces, so you can judge whether the bonus is worth it.
+The number in brackets is the pieces the bonus needs. "To wear" is the score the set would lose by wearing that many pieces, so you can judge whether the bonus is worth it. Passed-up bonuses that can be scored are listed too. Their value is already counted, so the number is how far short they fall.
+
+When the best set isn't what you have on, `/mm` also shows the score of what you're wearing for that spec, set bonuses included.
 
 A bonus you're already wearing doesn't show how many pieces it needs, so MikeMod learns that the first time it sees the bonus on a set you aren't wearing enough of. Until then the bonus isn't scored, and a change "may" break it. The warnings can be turned off in the settings panel.
 
@@ -89,7 +91,6 @@ The settings panel can turn the tooltip lines off, or list every spec, including
 
 - Only warriors have been tested in the game so far.
 - Only set bonuses that are plain stats are scored. The rest are warned about, and the best set can still break one.
-- Set bonus scoring hasn't been tested in the game yet.
 - It checks an item's level requirement, but not whether you've trained that weapon or armor type. The game refuses anything you can't use.
 - Warriors' ranged slot is left alone, because Pawn's warrior scales don't score ranged weapons.
 - Rogue off-hand-only weapons are skipped, because Pawn scores those with a separate off-hand scale.

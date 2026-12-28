@@ -256,10 +256,11 @@ function ns.SetChanges(before, after, scale)
 	return changes
 end
 
--- Returns the lines to print under a spec's plan, for the set bonuses its score doesn't
--- count: what the plan does to the ones you have on now, and the nearest one in each
--- set that it passes up, with the score it would cost to wear. items is the scored gear
--- the plan was built from, and forced the pieces it was made to use.
+-- Returns the lines to print under a spec's plan: what it does to the bonuses you have on
+-- now that its score doesn't count, and the bonuses it passes up, with the score it would
+-- cost to wear them. That's the nearest bonus in each set that can be scored, whose cost
+-- is what's left after counting its value, and the nearest that can't. items is the
+-- scored gear the plan was built from, and forced the pieces it was made to use.
 function ns.SetNotes(spec, items, plan, forced)
 	local lines = {}
 	local after = ns.SetCounts(plan)
@@ -274,13 +275,21 @@ function ns.SetNotes(spec, items, plan, forced)
 	end
 	for name, own in pairs(ns.SetCounts(items)) do
 		local now = after[name] or 0
+		local shown = {} -- "scored" and "unscored", and the piece counts already listed
 		for _, bonus in ipairs(Bonuses(name)) do
-			if bonus.threshold and now < bonus.threshold and bonus.threshold <= own and not IsScored(bonus, spec.scale) then
-				local cost = ns.SetCost(spec, items, plan, forced, name, bonus.threshold)
-				if cost then
-					lines[#lines + 1] = ("|cffffd100Passes up set bonus:|r %s (%d), %.1f to wear"):format(name, bonus.threshold, -cost)
+			local needs = bonus.threshold
+			if needs and now < needs and needs <= own then
+				local worth = ns.BonusValue(bonus.text, spec.scale)
+				local kind = worth and "scored" or "unscored"
+				-- A bonus of stats this spec has no use for isn't worth a line.
+				if worth ~= 0 and not shown[kind] then
+					shown[kind] = true
+					local cost = not shown[needs] and ns.SetCost(spec, items, plan, forced, name, needs)
+					if cost then
+						shown[needs] = true
+						lines[#lines + 1] = ("|cffffd100Passes up set bonus:|r %s (%d), %.1f to wear"):format(name, needs, -cost)
+					end
 				end
-				break
 			end
 		end
 	end
