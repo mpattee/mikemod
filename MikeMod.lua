@@ -56,6 +56,8 @@ local SHIELD_SPECS = {
 -- Without this, two one-handers nearly always outscore a two-hander.
 local OFF_HAND_WEAPON = { INVTYPE_WEAPON = true, INVTYPE_WEAPONOFFHAND = true }
 local OFF_HAND_WEAPON_WEIGHT = 0.5
+local FORCE_BONUS = 1000000 -- added to an item's score to make a plan use it; see BuildForcedPlan
+local MIN_GAIN = 0.005 -- a set bonus must add more than this to be worth changing the plan for
 
 local MAINHAND, OFFHAND, LAST_SLOT = 16, 17, 18
 
@@ -370,12 +372,14 @@ local function OffHandCopy(item)
 	local copy = {}
 	for key, value in pairs(item) do copy[key] = value end
 	copy.score = item.score * OFF_HAND_WEAPON_WEIGHT
+	if item.real then copy.real = item.real * OFF_HAND_WEAPON_WEIGHT end
 	copy.offHandWeapon = true
 	return copy
 end
 
--- Builds the plan: a table of inventory slot -> the item that should be there.
-local function BuildPlan(spec, items)
+-- Builds a plan, a table of inventory slot -> the item that should be there, from item
+-- scores alone: the best item for each slot, with no thought for set bonuses.
+local function BuildPlainPlan(spec, items)
 	local plan = {}
 	local pools = {}
 	local twoHanders, mains, offs = {}, {}, {}
@@ -401,6 +405,122 @@ local function BuildPlan(spec, items)
 	AssignPools(plan, pools)
 	PlanWeapons(plan, spec, twoHanders, mains, offs)
 	return plan
+end
+
+-- Builds a plain plan that uses the pieces in forced ({ [piece] = true }) wherever the
+-- spec's weapon rules allow. They're given an enormous score while the plan is chosen,
+-- and their real score back afterwards.
+local function BuildForcedPlan(spec, items, forced)
+	if not next(forced) then return BuildPlainPlan(spec, items) end
+	local boosted = {}
+	for i, item in ipairs(items) do
+		if forced[item.piece] then
+			local real = item.score
+			item = MakeItem(item.piece, real + FORCE_BONUS)
+			item.real = real
+		end
+		boosted[i] = item
+	end
+	local plan = BuildPlainPlan(spec, boosted)
+	for _, item in pairs(plan) do
+		if item.real then item.score, item.real = item.real, nil end
+	end
+	return plan
+end
+
+local function PlanTotal(plan)
+	local total = 0
+	for _, item in pairs(plan) do total = total + item.score end
+	return total
+end
+
+-- A plan's score: its items, plus the set bonuses it wears that the spec's scale can value.
+local function PlanValue(plan, spec)
+	return PlanTotal(plan) + (ns.ScoredBonuses(plan, spec.scale))
+end
+
+-- Changes a plan to wear at least count pieces of an item set, giving up as little score
+-- as it can. forced is the pieces the plan was already made to use. Returns the new plan
+-- and the pieces it's made to use, or nothing if the set can't be worn that way or the
+-- plan wears that many already.
+local function PlanWithSet(spec, items, plan, forced, set, count)
+	local force, inPlan, worn = {}, {}, 0
+	for piece in pairs(forced) do force[piece] = true end
+	for _, item in pairs(plan) do
+		inPlan[item.piece] = true
+		if ns.SetOf(item.link) == set then
+			force[item.piece] = true
+			worn = worn + 1
+		end
+	end
+	if worn >= count then return end
+
+	-- What each spare piece of the set costs to wear, taken one at a time.
+	local total = PlanTotal(plan)
+	local options, bySlot = {}, {}
+	for _, item in ipairs(items) do
+		if not inPlan[item.piece] and ns.SetOf(item.link) == set then
+			force[item.piece] = true
+			local trial = BuildForcedPlan(spec, items, force)
+			force[item.piece] = nil
+			if (ns.SetCounts(trial)[set] or 0) > worn then
+				local option = { piece = item.piece, cost = total - PlanTotal(trial) }
+				-- Two helms can't both be worn, so keep the cheaper. Rings, trinkets and
+				-- one-handers have two slots, and are left to the check at the end.
+				local _, slot2 = PawnGetSlotsForItemType(item.equipLoc)
+				local rival = not slot2 and bySlot[item.equipLoc]
+				if not rival then
+					options[#options + 1] = option
+					if not slot2 then bySlot[item.equipLoc] = option end
+				elseif option.cost < rival.cost then
+					rival.piece, rival.cost = option.piece, option.cost
+				end
+			end
+		end
+	end
+	if worn + #options < count then return end
+
+	table.sort(options, function(a, b) return a.cost < b.cost end)
+	for i = 1, count - worn do force[options[i].piece] = true end
+	local candidate = BuildForcedPlan(spec, items, force)
+	if (ns.SetCounts(candidate)[set] or 0) < count then return end
+	return candidate, force
+end
+
+-- Builds the best plan: the plain one, or one that gives up some item score to wear
+-- enough of a set for a bonus worth more. Only bonuses the spec's scale can value are
+-- weighed (see ns.BonusValue). forced, if given, is pieces the plan must use.
+-- Returns the plan, its score with those bonuses counted, and the pieces it was made to use.
+local function BuildPlan(spec, items, forced)
+	forced = forced or {}
+	local plan = BuildForcedPlan(spec, items, forced)
+	local tiers = ns.ScoredTiers(items, spec.scale)
+	if #tiers == 0 then return plan, PlanTotal(plan), forced end
+
+	-- Take the bonus that adds the most, then look again with those pieces kept on, so a
+	-- second set can be added to the first. Each pass raises the score, so this ends.
+	local total = PlanValue(plan, spec)
+	while true do
+		local best, bestTotal, bestForced
+		for _, tier in ipairs(tiers) do
+			local candidate, force = PlanWithSet(spec, items, plan, forced, tier.set, tier.threshold)
+			if candidate then
+				local value = PlanValue(candidate, spec)
+				if value > (bestTotal or total + MIN_GAIN) then
+					best, bestTotal, bestForced = candidate, value, force
+				end
+			end
+		end
+		if not best then return plan, total, forced end
+		plan, total, forced = best, bestTotal, bestForced
+	end
+end
+
+-- Returns the score a plan would lose by wearing count pieces of a set, or nothing if
+-- it can't. forced is the pieces the plan was made to use, as BuildPlan returns them.
+local function SetCost(spec, items, plan, forced, set, count)
+	local candidate = PlanWithSet(spec, items, plan, forced, set, count)
+	if candidate then return math.max(PlanValue(plan, spec) - PlanValue(candidate, spec), 0) end
 end
 
 -- Builds the fishing plan: the best fishing pole, plus the highest Fishing bonus for each
@@ -455,6 +575,14 @@ local function ShowPlan(spec, plan)
 	end
 	if spec.fishing and not plan[MAINHAND] then
 		print("  No fishing pole found on you, in your bags or in your bank.")
+	end
+	if not spec.fishing then
+		local value, bonuses = ns.ScoredBonuses(plan, spec.scale)
+		for _, bonus in ipairs(bonuses) do
+			print(("  |cff808080Set bonus:|r %s (%s) |cff808080%.1f|r"):format(
+				bonus.set, table.concat(bonus.thresholds, ", "), bonus.value))
+		end
+		total = total + value
 	end
 	local totalLabel = spec.fishing and "Total fishing bonus" or "Total score"
 	print(("  %s |cffffffff" .. fmt .. "|r, %d change(s)."):format(totalLabel, total, changes))
@@ -676,7 +804,7 @@ end
 local function ShowUnused(gear, specs)
 	local used = {}
 	for _, spec in ipairs(specs) do
-		for _, item in pairs(BuildPlan(spec, ScoreGear(gear, spec.scale))) do
+		for _, item in pairs((BuildPlan(spec, ScoreGear(gear, spec.scale)))) do
 			used[item.piece] = true
 		end
 	end
@@ -771,25 +899,29 @@ local function Run(msg)
 		return
 	end
 
+	-- Returns the plan, and for a spec the scored items it was built from and the pieces
+	-- it was made to use for a set bonus.
 	local function PlanFor(pieces)
 		if spec.fishing then return BuildFishingPlan(pieces) end
-		return BuildPlan(spec, ScoreGear(pieces, spec.scale))
+		local items = ScoreGear(pieces, spec.scale)
+		local plan, _, forced = BuildPlan(spec, items)
+		return plan, items, forced
 	end
 
 	-- Bank gear can only be put on while the bank is open. Away from it, equipping uses
 	-- the best of what's on you, so you don't end up in half of a set.
 	local bankOpen = ns.BankIsOpen()
 	local pieces = (equip and not bankOpen) and CarriedGear(gear) or gear
-	local plan = PlanFor(pieces)
+	local plan, items, forced = PlanFor(pieces)
 	local changes, fromBank = ShowPlan(spec, plan)
 	if ns.db.setWarnings and not spec.fishing then
-		for _, line in ipairs(ns.SetNotes(pieces, plan)) do print("  " .. line) end
+		for _, line in ipairs(ns.SetNotes(spec, items, plan, forced)) do print("  " .. line) end
 	end
 	if equip then
 		if changes > 0 then EquipPlan(plan) end
 		if not bankOpen then
 			local better = 0
-			for slot, item in pairs(PlanFor(gear)) do
+			for slot, item in pairs((PlanFor(gear))) do
 				if item.bank and item.equipped ~= slot then better = better + 1 end
 			end
 			if better > 0 then
@@ -815,6 +947,7 @@ ns.ScanGear = ScanGear
 ns.ScoreGear = ScoreGear
 ns.MakeItem = MakeItem
 ns.BuildPlan = BuildPlan
+ns.SetCost = SetCost
 ns.GetSpecs = GetSpecs
 
 SLASH_MIKEMOD1 = "/mm"

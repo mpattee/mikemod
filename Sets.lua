@@ -1,7 +1,10 @@
--- Item sets: warns when a change of gear would break or complete a set bonus.
+-- Item sets: values set bonuses, and warns about the ones it can't value.
 --
--- Pawn scores stats only, so a set bonus counts for nothing when sets are chosen. This
--- file doesn't change the choice. It only says what the choice does to your bonuses.
+-- Pawn scores an item's own stats only. A set bonus that is plain stats ("+40 Attack
+-- Power") is valued here with the spec's Pawn scale, and BuildPlan in MikeMod.lua counts
+-- it when it chooses gear. A bonus that isn't (a proc, "Improves your ...") can't be
+-- valued, so the choice ignores it and you get a warning when it's broken, completed or
+-- passed up.
 --
 -- Everything is read from item tooltips, which show a set like this:
 --   Battlegear of Might (3/8)        the set's name, pieces worn, pieces in the set
@@ -9,7 +12,7 @@
 --   (5) Set: Improves your ...       a bonus you don't, and the pieces it needs
 -- A bonus you have now doesn't show how many pieces it needs. So the numbers are saved
 -- (in MikeModDB.setBonuses) whenever a bonus is seen without being worn. A bonus that was
--- never seen that way is reported as one you "may" lose.
+-- never seen that way can't be counted, and is reported as one you "may" lose.
 
 local _, ns = ...
 
@@ -134,13 +137,93 @@ function ns.SetCounts(items)
 	return counts
 end
 
--- Says what going from one group of set pieces to another does to set bonuses. before
--- and after come from ns.SetCounts. Returns a list of
---   { kind, set, was, now, threshold, text }
--- where kind is "lost", "gained", or "maybe": a bonus you have now that might be lost,
--- because the number of pieces it needs isn't known (threshold is nil).
-function ns.SetChanges(before, after)
-	local changes = {}
+local statsOf = {} -- [bonus text] = the stats Pawn reads from it, or false if it reads none
+
+-- Returns what a set bonus is worth to a Pawn scale, or nil if it can't be valued. The
+-- text is read by Pawn's own tooltip parser, which knows stats as they're worded on an
+-- item ("Equip: +40 Attack Power.") or an enchant ("+10 Shadow Resistance"). A bonus of
+-- stats the scale gives no weight to is worth 0, which is still a value.
+function ns.BonusValue(text, scale)
+	local stats = statsOf[text]
+	if stats == nil then
+		stats = false
+		if PawnLookForSingleStat and PawnRegexes then
+			local equip = PawnLocal and PawnLocal.TooltipParsing and PawnLocal.TooltipParsing.Equip or "Equip:"
+			for _, wording in ipairs({ equip .. " " .. text, text, (text:gsub("%.$", "")) }) do
+				local found = {}
+				local ok, understood = pcall(PawnLookForSingleStat, PawnRegexes, found, wording, false)
+				if ok and understood and next(found) then
+					stats = found
+					break
+				end
+			end
+		end
+		statsOf[text] = stats
+	end
+	if not stats or not scale then return end
+	local ok, value = pcall(PawnGetItemValue, stats, nil, nil, scale, false, false, true)
+	if ok then return value end
+end
+
+-- True if a plan's score counts this bonus: its value and its piece count are both known.
+local function IsScored(bonus, scale)
+	return bonus.threshold ~= nil and ns.BonusValue(bonus.text, scale) ~= nil
+end
+
+-- Adds up the set bonuses worn in a plan that are worth something to a scale. items is
+-- a plan or any table whose values have a link. Returns the total, and a list of
+-- { set, thresholds, value } for the sets that added to it.
+function ns.ScoredBonuses(items, scale)
+	local total, list = 0, {}
+	for name, count in pairs(ns.SetCounts(items)) do
+		local value, thresholds = 0, {}
+		for _, bonus in ipairs(Bonuses(name)) do
+			local worth = bonus.threshold and bonus.threshold <= count and ns.BonusValue(bonus.text, scale)
+			if worth and worth > 0 then
+				value = value + worth
+				thresholds[#thresholds + 1] = bonus.threshold
+			end
+		end
+		if value > 0 then
+			total = total + value
+			list[#list + 1] = { set = name, thresholds = thresholds, value = value }
+		end
+	end
+	return total, list
+end
+
+-- Lists the bonuses worth something to a scale that some items hold enough pieces for,
+-- as { set, threshold }. These are the bonuses BuildPlan weighs.
+function ns.ScoredTiers(items, scale)
+	local tiers = {}
+	for name, count in pairs(ns.SetCounts(items)) do
+		for _, bonus in ipairs(Bonuses(name)) do
+			if bonus.threshold and bonus.threshold <= count and (ns.BonusValue(bonus.text, scale) or 0) > 0 then
+				tiers[#tiers + 1] = { set = name, threshold = bonus.threshold }
+			end
+		end
+	end
+	return tiers
+end
+
+-- Says what going from one group of set pieces to another does to the set bonuses a
+-- scale's score doesn't count. before and after come from ns.SetCounts. Returns a list of
+--   { kind, set, thresholds, label }
+-- one for each set and kind. kind is "lost", "gained", or "maybe": a bonus you have now
+-- that might be lost, because the number of pieces it needs isn't known. thresholds is
+-- the piece counts of the bonuses, and label is the set's name with them: "Might (3, 5)".
+function ns.SetChanges(before, after, scale)
+	local changes, byKey = {}, {}
+	local function Add(kind, name, threshold)
+		local change = byKey[kind .. name]
+		if not change then
+			change = { kind = kind, set = name, thresholds = {} }
+			byKey[kind .. name] = change
+			changes[#changes + 1] = change
+		end
+		change.thresholds[#change.thresholds + 1] = threshold
+	end
+
 	local names = {}
 	for name in pairs(before) do names[name] = true end
 	for name in pairs(after) do names[name] = true end
@@ -150,79 +233,56 @@ function ns.SetChanges(before, after)
 		if was ~= now then
 			for _, bonus in ipairs(Bonuses(name)) do
 				local needs = bonus.threshold
-				local kind
-				if needs then
+				if IsScored(bonus, scale) then
+					-- already in the score
+				elseif needs then
 					if now < needs and needs <= was then
-						kind = "lost"
+						Add("lost", name, needs)
 					elseif was < needs and needs <= now then
-						kind = "gained"
+						Add("gained", name, needs)
 					end
 				elseif now < was and now < (WornCounts()[name] or 0) then
 					-- You have this bonus, so it needs no more pieces than you're wearing.
 					-- Fewer than that might be too few.
-					kind = "maybe"
-				end
-				if kind then
-					changes[#changes + 1] = { kind = kind, set = name, was = was, now = now, threshold = needs, text = bonus.text }
+					Add("maybe", name)
 				end
 			end
 		end
+	end
+	for _, change in ipairs(changes) do
+		change.label = #change.thresholds > 0
+			and ("%s (%s)"):format(change.set, table.concat(change.thresholds, ", ")) or change.set
 	end
 	return changes
 end
 
--- Finds bonuses you could have with gear you own but a plan doesn't use. pieces is the
--- gear the plan was built from. Returns a list of { set, own, threshold, text }, the
--- nearest such bonus for each set.
-local function Reachable(pieces, after)
-	local own, taken = {}, {}
-	local level = UnitLevel("player")
-	for _, piece in ipairs(pieces) do
-		local name = (piece.equipped or piece.minLevel <= level) and ns.SetOf(piece.link)
-		if name then
-			-- Two helms from one set only count once: each piece needs a slot of its own.
-			local slot1, slot2 = PawnGetSlotsForItemType(piece.equipLoc)
-			slot1 = slot1 or piece.equipLoc
-			taken[name] = taken[name] or {}
-			local slot = (not taken[name][slot1] and slot1) or (slot2 and not taken[name][slot2] and slot2)
-			if slot then
-				taken[name][slot] = true
-				own[name] = (own[name] or 0) + 1
-			end
+-- Returns the lines to print under a spec's plan, for the set bonuses its score doesn't
+-- count: what the plan does to the ones you have on now, and the nearest one in each
+-- set that it passes up, with the score it would cost to wear. items is the scored gear
+-- the plan was built from, and forced the pieces it was made to use.
+function ns.SetNotes(spec, items, plan, forced)
+	local lines = {}
+	local after = ns.SetCounts(plan)
+	for _, change in ipairs(ns.SetChanges(WornCounts(), after, spec.scale)) do
+		if change.kind == "lost" then
+			lines[#lines + 1] = "|cffff7070Breaks set bonus:|r " .. change.label
+		elseif change.kind == "maybe" then
+			lines[#lines + 1] = "|cffffd100May break a set bonus:|r " .. change.label
+		else
+			lines[#lines + 1] = "|cff40ff40Completes set bonus:|r " .. change.label
 		end
 	end
-
-	local found = {}
-	for name, count in pairs(own) do
+	for name, own in pairs(ns.SetCounts(items)) do
 		local now = after[name] or 0
 		for _, bonus in ipairs(Bonuses(name)) do
-			if bonus.threshold and now < bonus.threshold and bonus.threshold <= count then
-				found[#found + 1] = { set = name, own = count, threshold = bonus.threshold, text = bonus.text }
+			if bonus.threshold and now < bonus.threshold and bonus.threshold <= own and not IsScored(bonus, spec.scale) then
+				local cost = ns.SetCost(spec, items, plan, forced, name, bonus.threshold)
+				if cost then
+					lines[#lines + 1] = ("|cffffd100Passes up set bonus:|r %s (%d), %.1f to wear"):format(name, bonus.threshold, -cost)
+				end
 				break
 			end
 		end
-	end
-	return found
-end
-
--- Returns the lines to print under a plan: what it does to the set bonuses you have on
--- now, and bonuses you own enough pieces for that it passes up.
-function ns.SetNotes(pieces, plan)
-	local lines = {}
-	local after = ns.SetCounts(plan)
-	for _, change in ipairs(ns.SetChanges(WornCounts(), after)) do
-		local count = ("%s goes from %d to %d piece(s)"):format(change.set, change.was, change.now)
-		if change.kind == "lost" then
-			lines[#lines + 1] = ("|cffff7070Breaks a set bonus:|r %s, losing (%d) %s"):format(count, change.threshold, change.text)
-		elseif change.kind == "maybe" then
-			lines[#lines + 1] = ("|cffffd100May break a set bonus:|r %s. You have: %s"):format(count, change.text)
-		else
-			lines[#lines + 1] = ("|cff40ff40Completes a set bonus:|r %s, giving (%d) %s"):format(count, change.threshold, change.text)
-		end
-	end
-	for _, bonus in ipairs(Reachable(pieces, after)) do
-		lines[#lines + 1] = ("|cffffd100Set bonus passed up:|r you own %d piece(s) of %s, and this set wears %d. (%d) %s"):format(
-			bonus.own, bonus.set, after[bonus.set] or 0, bonus.threshold, bonus.text)
 	end
 	return lines
 end

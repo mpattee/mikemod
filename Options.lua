@@ -22,7 +22,7 @@ local SETTINGS = {
 		key = "setWarnings",
 		default = true,
 		name = "Warn about set bonuses",
-		tooltip = "Says when a set of gear or an upgrade would break or complete a set bonus. Scores don't count set bonuses, so this is a warning only: it doesn't change which gear is chosen.",
+		tooltip = "Says when a set of gear or an upgrade would break, complete or pass up a set bonus that can't be scored. Set bonuses that are plain stats are scored and count when gear is chosen, whatever this is set to.",
 	},
 }
 

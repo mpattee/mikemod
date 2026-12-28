@@ -38,12 +38,19 @@ The game only lets addons see the bank while it's open, so MikeMod remembers wha
 
 ## Set bonuses
 
-Pawn scores stats only, so set bonuses don't count when gear is chosen. MikeMod warns you instead:
+A set bonus that is plain stats, like "+40 Attack Power", is scored with the spec's Pawn weights and counts when gear is chosen. MikeMod wears the pieces for a bonus when the bonus is worth more than the score those pieces give up, and picks the cheapest pieces when you own more than the bonus needs. `/mm` lists the bonuses it counted, and an upgrade's gain on a tooltip includes them.
 
-- `/mm` says when the set it shows would break a bonus you have now, when it completes one, and when you own enough pieces for a bonus it passes up.
-- An upgrade on a tooltip gets an extra line if the swap would break or complete a bonus.
+A bonus that isn't stats, like a proc or "Improves your Taunt", can't be scored. For those MikeMod warns you instead:
 
-A bonus you're already wearing doesn't show how many pieces it needs, so MikeMod learns that the first time it sees the bonus on a set you aren't wearing enough of. Until then it says a change "may" break the bonus. The warnings can be turned off in the settings panel.
+```
+Breaks set bonus: Battlegear of Might (3, 5)
+Passes up set bonus: Battlegear of Might (5), -11.0 to wear
+MikeMod: Arms: breaks Battlegear of Might (5)
+```
+
+The number in brackets is the pieces the bonus needs. "To wear" is the score the set would lose by wearing that many pieces, so you can judge whether the bonus is worth it.
+
+A bonus you're already wearing doesn't show how many pieces it needs, so MikeMod learns that the first time it sees the bonus on a set you aren't wearing enough of. Until then the bonus isn't scored, and a change "may" break it. The warnings can be turned off in the settings panel.
 
 ## Upgrades on tooltips
 
@@ -81,7 +88,8 @@ The settings panel can turn the tooltip lines off, or list every spec, including
 ## Limits
 
 - Only warriors have been tested in the game so far.
-- Set bonuses are warned about, not scored. The best set can still break one.
+- Only set bonuses that are plain stats are scored. The rest are warned about, and the best set can still break one.
+- Set bonus scoring hasn't been tested in the game yet.
 - It checks an item's level requirement, but not whether you've trained that weapon or armor type. The game refuses anything you can't use.
 - Warriors' ranged slot is left alone, because Pawn's warrior scales don't score ranged weapons.
 - Rogue off-hand-only weapons are skipped, because Pawn scores those with a separate off-hand scale.
