@@ -33,11 +33,19 @@ local function RegisterPanel()
 		and Settings.CreateCheckbox and Settings.RegisterAddOnCategory) then
 		return
 	end
-	category = Settings.RegisterVerticalLayoutCategory("MikeMod")
+	local layout
+	category, layout = Settings.RegisterVerticalLayoutCategory("MikeMod")
 	for _, row in ipairs(SETTINGS) do
 		local setting = Settings.RegisterAddOnSetting(category, "MikeMod_" .. row.key, row.key, ns.db,
 			Settings.VarType.Boolean, row.name, row.default)
 		Settings.CreateCheckbox(category, setting, row.tooltip)
+	end
+	if layout and CreateSettingsButtonInitializer then
+		layout:AddInitializer(CreateSettingsButtonInitializer("Your gear", "Show", function()
+			-- Close the settings first, or they'd cover the window.
+			if SettingsPanel and not InCombatLockdown() then HideUIPanel(SettingsPanel) end
+			ns.ShowGearList()
+		end, "Opens a window listing the gear you have on and in your bags, the specs that use each piece, and a Disenchant button for the unused ones. Same as /mm show.", true))
 	end
 	Settings.RegisterAddOnCategory(category)
 end

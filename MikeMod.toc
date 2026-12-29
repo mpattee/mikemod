@@ -11,4 +11,5 @@ MikeMod.lua
 Bank.lua
 Sets.lua
 Upgrades.lua
+GearList.lua
 Options.lua
