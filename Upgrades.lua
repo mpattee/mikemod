@@ -109,7 +109,7 @@ local function Evaluate(built, link)
 	local name, _, _, _, minLevel = C_Item.GetItemInfo(link)
 	if not name then return nil end
 
-	minLevel = minLevel or 0
+	minLevel = ns.RequiredLevel(link, minLevel)
 	local data = PawnGetItemData(link)
 	local piece = { link = link, equipLoc = equipLoc, minLevel = minLevel, data = data }
 	local result = { needsLevel = minLevel > built.level and minLevel or nil, specs = {} }

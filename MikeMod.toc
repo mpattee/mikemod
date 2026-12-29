@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: MikeMod
 ## Notes: Finds and equips your best gear for a spec, using Pawn scores.
-## Version: 0.3.1
+## Version: 0.3.2
 ## Dependencies: Pawn
 ## SavedVariables: MikeModDB
 ## SavedVariablesPerCharacter: MikeModCharDB

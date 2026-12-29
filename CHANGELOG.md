@@ -1,3 +1,7 @@
+# 0.3.2
+
+- Plate (warriors and paladins) and mail (hunters and shamans) no longer count as wearable before level 40. Tooltips show them as upgrades at level 40, and the gear window marks them as worth keeping.
+
 # 0.3.1
 
 - MikeMod now has an icon in the addon list.

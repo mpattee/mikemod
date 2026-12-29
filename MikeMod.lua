@@ -59,6 +59,17 @@ local OFF_HAND_WEAPON_WEIGHT = 0.5
 local FORCE_BONUS = 1000000 -- added to an item's score to make a plan use it; see BuildForcedPlan
 local MIN_GAIN = 0.005 -- a set bonus must add more than this to be worth changing the plan for
 
+-- The heaviest armor some classes wear can't be learned until level 40, even though pieces
+-- of it can have a lower level requirement. Class ID -> that armor's item subclass.
+local HEAVY_ARMOR_LEVEL = 40
+local ITEM_CLASS_ARMOR, ARMOR_SUBCLASS_MAIL, ARMOR_SUBCLASS_PLATE = 4, 3, 4
+local HEAVY_ARMOR = {
+	[1] = ARMOR_SUBCLASS_PLATE, -- Warrior
+	[2] = ARMOR_SUBCLASS_PLATE, -- Paladin
+	[3] = ARMOR_SUBCLASS_MAIL,  -- Hunter
+	[7] = ARMOR_SUBCLASS_MAIL,  -- Shaman
+}
+
 local MAINHAND, OFFHAND, LAST_SLOT = 16, 17, 18
 
 local SLOT_ORDER = {
@@ -234,6 +245,18 @@ local function IsManagedGear(equipLoc)
 	return gearSlot ~= nil and gearSlot <= LAST_SLOT
 end
 
+-- Returns the level this character can wear an item at: the item's own requirement, or the
+-- level their class learns that armor type if that's higher.
+local function RequiredLevel(link, minLevel)
+	minLevel = minLevel or 0
+	local _, _, playerClass = UnitClass("player")
+	local _, _, _, _, _, classID, subclassID = C_Item.GetItemInfoInstant(link)
+	if classID == ITEM_CLASS_ARMOR and subclassID == HEAVY_ARMOR[playerClass] then
+		return math.max(minLevel, HEAVY_ARMOR_LEVEL)
+	end
+	return minLevel
+end
+
 -- Finds every piece of gear that's equipped, in the bags or in the bank, whatever spec
 -- it suits. Bank gear has bank = true, and a bag and slot only while the bank is open.
 -- Returns the gear list and the number of items whose data hasn't loaded yet.
@@ -252,7 +275,7 @@ local function ScanGear()
 			return
 		end
 
-		item.link, item.equipLoc, item.minLevel = link, equipLoc, minLevel or 0
+		item.link, item.equipLoc, item.minLevel = link, equipLoc, RequiredLevel(link, minLevel)
 		-- Pawn returns nothing for gear with no stats on it; that's a score of 0, not "loading".
 		item.data = PawnGetItemData(link)
 		gear[#gear + 1] = item
@@ -1032,6 +1055,7 @@ ns.PREFIX = PREFIX
 ns.Print = Print
 ns.IsManagedGear = IsManagedGear
 ns.TooltipLines = TooltipLines
+ns.RequiredLevel = RequiredLevel
 ns.ScanGear = ScanGear
 ns.SpecsUsing = SpecsUsing
 ns.IsProfessionGear = IsProfessionGear

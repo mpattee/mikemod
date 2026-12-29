@@ -115,7 +115,7 @@ The settings panel can turn the tooltip lines off, or list every spec, including
 
 - Only warriors and druids have been tested in the game so far.
 - Only set bonuses that are plain stats are scored. The rest are warned about, and the best set can still break one.
-- It checks an item's level requirement, but not whether you've trained that weapon or armor type. The game refuses anything you can't use.
+- It checks an item's level requirement, and that plate (warriors and paladins) and mail (hunters and shamans) can't be worn before level 40. It doesn't check whether you've trained that weapon or armor type. The game refuses anything you can't use.
 - Warriors' ranged slot is left alone, because Pawn's warrior scales don't score ranged weapons.
 - Rogue off-hand-only weapons are skipped, because Pawn scores those with a separate off-hand scale.
 - It won't swap gear in combat.
