@@ -1,5 +1,5 @@
--- MikeMod: pick the best gear for a spec out of what you're wearing and carrying,
--- scored by Pawn.
+-- MikeMod: pick the best gear for a spec out of what you're wearing, carrying and
+-- keeping in the bank, scored by Pawn.
 --
 --   /mm               show the best set for your current talent spec
 --   /mm equip         equip it
@@ -56,6 +56,8 @@ local SHIELD_SPECS = {
 -- Without this, two one-handers nearly always outscore a two-hander.
 local OFF_HAND_WEAPON = { INVTYPE_WEAPON = true, INVTYPE_WEAPONOFFHAND = true }
 local OFF_HAND_WEAPON_WEIGHT = 0.5
+local FORCE_BONUS = 1000000 -- added to an item's score to make a plan use it; see BuildForcedPlan
+local MIN_GAIN = 0.005 -- a set bonus must add more than this to be worth changing the plan for
 
 local MAINHAND, OFFHAND, LAST_SLOT = 16, 17, 18
 
@@ -94,8 +96,9 @@ local ITEM_CLASS_WEAPON, WEAPON_SUBCLASS_FISHING_POLE = 2, 20
 
 local scanTooltip = CreateFrame("GameTooltip", "MikeModScanTooltip", nil, "GameTooltipTemplate")
 
--- Returns the text of each tooltip line for an item, leaving out its name.
-local function TooltipLines(link)
+-- Returns the text of tooltip lines for an item, leaving out its name: every line if
+-- all is true, otherwise only the lines that could be a skill bonus.
+local function TooltipLines(link, all)
 	local lines = {}
 	scanTooltip:SetOwner(UIParent, "ANCHOR_NONE")
 	scanTooltip:ClearLines()
@@ -104,8 +107,8 @@ local function TooltipLines(link)
 		local line = _G["MikeModScanTooltipTextLeft" .. i]
 		local text = line and line:GetText()
 		-- A skill name with a number is a bonus ("Fishing +5"); "Requires Mining (100)" is not.
-		if text and text:find("%d") and not text:find("^Requires") then
-			lines[#lines + 1] = text
+		if text and (all or (text:find("%d") and not text:find("^Requires"))) then
+			lines[#lines + 1] = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
 		end
 	end
 	return lines
@@ -139,10 +142,12 @@ local function IsProfessionGear(link)
 	return false
 end
 
--- Higher score first; on a tie, prefer what's already equipped so we don't swap for nothing.
+-- Higher score first. On a tie, prefer what's already equipped so we don't swap for
+-- nothing, and what's in the bags over what's in the bank so we don't send you there.
 local function Better(a, b)
 	if a.score ~= b.score then return a.score > b.score end
-	return (a.equipped and 1 or 0) > (b.equipped and 1 or 0)
+	local function Closeness(item) return item.equipped and 2 or item.bank and 0 or 1 end
+	return Closeness(a) > Closeness(b)
 end
 
 -- Returns the specs Pawn has a scale for on this character's class, in Pawn's order.
@@ -200,7 +205,8 @@ local function IsManagedGear(equipLoc)
 	return gearSlot ~= nil and gearSlot <= LAST_SLOT
 end
 
--- Finds every piece of gear that's equipped or in the bags, whatever spec it suits.
+-- Finds every piece of gear that's equipped, in the bags or in the bank, whatever spec
+-- it suits. Bank gear has bank = true, and a bag and slot only while the bank is open.
 -- Returns the gear list and the number of items whose data hasn't loaded yet.
 local function ScanGear()
 	local gear, pending = {}, 0
@@ -231,14 +237,27 @@ local function ScanGear()
 			Add(C_Container.GetContainerItemLink(bag, bagSlot), { bag = bag, bagSlot = bagSlot })
 		end
 	end
+	local bank, bankOpen = ns.BankItems()
+	for _, entry in ipairs(bank) do
+		Add(entry.link, bankOpen and { bank = true, bag = entry.bag, bagSlot = entry.slot } or { bank = true })
+	end
 	return gear, pending
+end
+
+-- Returns the gear that's on you: everything but what's in the bank.
+local function CarriedGear(gear)
+	local carried = {}
+	for _, piece in ipairs(gear) do
+		if not piece.bank then carried[#carried + 1] = piece end
+	end
+	return carried
 end
 
 -- A candidate for a plan: a piece of gear with the score it has for one purpose.
 local function MakeItem(piece, score)
 	return {
 		piece = piece, link = piece.link, equipLoc = piece.equipLoc, score = score,
-		equipped = piece.equipped, bag = piece.bag, bagSlot = piece.bagSlot,
+		equipped = piece.equipped, bag = piece.bag, bagSlot = piece.bagSlot, bank = piece.bank,
 	}
 end
 
@@ -353,12 +372,14 @@ local function OffHandCopy(item)
 	local copy = {}
 	for key, value in pairs(item) do copy[key] = value end
 	copy.score = item.score * OFF_HAND_WEAPON_WEIGHT
+	if item.real then copy.real = item.real * OFF_HAND_WEAPON_WEIGHT end
 	copy.offHandWeapon = true
 	return copy
 end
 
--- Builds the plan: a table of inventory slot -> the item that should be there.
-local function BuildPlan(spec, items)
+-- Builds a plan, a table of inventory slot -> the item that should be there, from item
+-- scores alone: the best item for each slot, with no thought for set bonuses.
+local function BuildPlainPlan(spec, items)
 	local plan = {}
 	local pools = {}
 	local twoHanders, mains, offs = {}, {}, {}
@@ -386,6 +407,135 @@ local function BuildPlan(spec, items)
 	return plan
 end
 
+-- Builds a plain plan that uses the pieces in forced ({ [piece] = true }) wherever the
+-- spec's weapon rules allow. They're given an enormous score while the plan is chosen,
+-- and their real score back afterwards.
+local function BuildForcedPlan(spec, items, forced)
+	if not next(forced) then return BuildPlainPlan(spec, items) end
+	local boosted = {}
+	for i, item in ipairs(items) do
+		if forced[item.piece] then
+			local real = item.score
+			item = MakeItem(item.piece, real + FORCE_BONUS)
+			item.real = real
+		end
+		boosted[i] = item
+	end
+	local plan = BuildPlainPlan(spec, boosted)
+	for _, item in pairs(plan) do
+		if item.real then item.score, item.real = item.real, nil end
+	end
+	return plan
+end
+
+local function PlanTotal(plan)
+	local total = 0
+	for _, item in pairs(plan) do total = total + item.score end
+	return total
+end
+
+-- A plan's score: its items, plus the set bonuses it wears that the spec's scale can value.
+local function PlanValue(plan, spec)
+	return PlanTotal(plan) + (ns.ScoredBonuses(plan, spec.scale))
+end
+
+-- Returns the score of the gear you have on, counted the way a plan's is. items is the
+-- spec's scored gear.
+local function WornValue(spec, items)
+	local worn = {}
+	for _, item in ipairs(items) do
+		if item.equipped then
+			local offHandWeapon = item.equipped == OFFHAND and OFF_HAND_WEAPON[item.equipLoc]
+			worn[item.equipped] = offHandWeapon and OffHandCopy(item) or item
+		end
+	end
+	return PlanValue(worn, spec)
+end
+
+-- Changes a plan to wear at least count pieces of an item set, giving up as little score
+-- as it can. forced is the pieces the plan was already made to use. Returns the new plan
+-- and the pieces it's made to use, or nothing if the set can't be worn that way or the
+-- plan wears that many already.
+local function PlanWithSet(spec, items, plan, forced, set, count)
+	local force, inPlan, worn = {}, {}, 0
+	for piece in pairs(forced) do force[piece] = true end
+	for _, item in pairs(plan) do
+		inPlan[item.piece] = true
+		if ns.SetOf(item.link) == set then
+			force[item.piece] = true
+			worn = worn + 1
+		end
+	end
+	if worn >= count then return end
+
+	-- What each spare piece of the set costs to wear, taken one at a time.
+	local total = PlanTotal(plan)
+	local options, bySlot = {}, {}
+	for _, item in ipairs(items) do
+		if not inPlan[item.piece] and ns.SetOf(item.link) == set then
+			force[item.piece] = true
+			local trial = BuildForcedPlan(spec, items, force)
+			force[item.piece] = nil
+			if (ns.SetCounts(trial)[set] or 0) > worn then
+				local option = { piece = item.piece, cost = total - PlanTotal(trial) }
+				-- Two helms can't both be worn, so keep the cheaper. Rings, trinkets and
+				-- one-handers have two slots, and are left to the check at the end.
+				local _, slot2 = PawnGetSlotsForItemType(item.equipLoc)
+				local rival = not slot2 and bySlot[item.equipLoc]
+				if not rival then
+					options[#options + 1] = option
+					if not slot2 then bySlot[item.equipLoc] = option end
+				elseif option.cost < rival.cost then
+					rival.piece, rival.cost = option.piece, option.cost
+				end
+			end
+		end
+	end
+	if worn + #options < count then return end
+
+	table.sort(options, function(a, b) return a.cost < b.cost end)
+	for i = 1, count - worn do force[options[i].piece] = true end
+	local candidate = BuildForcedPlan(spec, items, force)
+	if (ns.SetCounts(candidate)[set] or 0) < count then return end
+	return candidate, force
+end
+
+-- Builds the best plan: the plain one, or one that gives up some item score to wear
+-- enough of a set for a bonus worth more. Only bonuses the spec's scale can value are
+-- weighed (see ns.BonusValue). forced, if given, is pieces the plan must use.
+-- Returns the plan, its score with those bonuses counted, and the pieces it was made to use.
+local function BuildPlan(spec, items, forced)
+	forced = forced or {}
+	local plan = BuildForcedPlan(spec, items, forced)
+	local tiers = ns.ScoredTiers(items, spec.scale)
+	if #tiers == 0 then return plan, PlanTotal(plan), forced end
+
+	-- Take the bonus that adds the most, then look again with those pieces kept on, so a
+	-- second set can be added to the first. Each pass raises the score, so this ends.
+	local total = PlanValue(plan, spec)
+	while true do
+		local best, bestTotal, bestForced
+		for _, tier in ipairs(tiers) do
+			local candidate, force = PlanWithSet(spec, items, plan, forced, tier.set, tier.threshold)
+			if candidate then
+				local value = PlanValue(candidate, spec)
+				if value > (bestTotal or total + MIN_GAIN) then
+					best, bestTotal, bestForced = candidate, value, force
+				end
+			end
+		end
+		if not best then return plan, total, forced end
+		plan, total, forced = best, bestTotal, bestForced
+	end
+end
+
+-- Returns the score a plan would lose by wearing count pieces of a set, or nothing if
+-- it can't. forced is the pieces the plan was made to use, as BuildPlan returns them.
+local function SetCost(spec, items, plan, forced, set, count)
+	local candidate = PlanWithSet(spec, items, plan, forced, set, count)
+	if candidate then return math.max(PlanValue(plan, spec) - PlanValue(candidate, spec), 0) end
+end
+
 -- Builds the fishing plan: the best fishing pole, plus the highest Fishing bonus for each
 -- armor slot that has one. Slots with no fishing gear are left as they are.
 local function BuildFishingPlan(gear)
@@ -410,8 +560,11 @@ local function BuildFishingPlan(gear)
 	return plan
 end
 
-local function ShowPlan(spec, plan)
-	local total, changes = 0, 0
+-- Prints a plan. items is the scored gear it was built from (not used for fishing).
+-- Returns how many slots it changes, and how many of those need an item
+-- from the bank.
+local function ShowPlan(spec, plan, items)
+	local total, changes, fromBank = 0, 0, 0
 	local fmt = spec.fishing and "+%d" or "%.1f"
 	Print(("Best gear for |cffffffff%s|r:"):format(spec.name))
 	for _, entry in ipairs(SLOT_ORDER) do
@@ -425,7 +578,8 @@ local function ShowPlan(spec, plan)
 				print(("  |cff808080%s:|r %s |cff808080" .. fmt .. "|r%s"):format(label, item.link, item.score, half))
 			else
 				changes = changes + 1
-				local from = item.equipped and "worn elsewhere" or "in bags"
+				if item.bank then fromBank = fromBank + 1 end
+				local from = item.equipped and "worn elsewhere" or item.bank and "in bank" or "in bags"
 				local replaces = current and (" replaces " .. current) or ""
 				print(("  |cff40ff40%s:|r %s |cff40ff40" .. fmt .. "|r (%s)%s"):format(label, item.link, item.score, from, replaces) .. half)
 			end
@@ -434,11 +588,23 @@ local function ShowPlan(spec, plan)
 		end
 	end
 	if spec.fishing and not plan[MAINHAND] then
-		print("  No fishing pole found on you or in your bags.")
+		print("  No fishing pole found on you, in your bags or in your bank.")
+	end
+	if not spec.fishing then
+		local value, bonuses = ns.ScoredBonuses(plan, spec.scale)
+		for _, bonus in ipairs(bonuses) do
+			print(("  |cff808080Set bonus:|r %s (%s) |cff808080%.1f|r"):format(
+				bonus.set, table.concat(bonus.thresholds, ", "), bonus.value))
+		end
+		total = total + value
 	end
 	local totalLabel = spec.fishing and "Total fishing bonus" or "Total score"
 	print(("  %s |cffffffff" .. fmt .. "|r, %d change(s)."):format(totalLabel, total, changes))
-	return changes
+	if not spec.fishing and changes > 0 then
+		local worn = WornValue(spec, items)
+		print(("  Wearing now |cffffffff%.1f|r (best is %+.1f)."):format(worn, total - worn))
+	end
+	return changes, fromBank
 end
 
 local function EquipPlan(plan)
@@ -449,7 +615,10 @@ local function EquipPlan(plan)
 
 	local moves = {}
 	for slot, item in pairs(plan) do
-		if item.equipped ~= slot then moves[#moves + 1] = { slot = slot, item = item } end
+		-- Bank gear has no bag while the bank is closed, so there's nothing to pick up.
+		if item.equipped ~= slot and (item.equipped or item.bag) then
+			moves[#moves + 1] = { slot = slot, item = item }
+		end
 	end
 	table.sort(moves, function(a, b) return a.slot < b.slot end)
 
@@ -635,7 +804,7 @@ end
 
 local function Usage(specs)
 	Print("usage:")
-	print("  /mm - show the best gear you own for your current talent spec")
+	print("  /mm - show the best gear you own for your current talent spec, bank included")
 	print("  /mm equip - equip it")
 	print("  /mm <spec> - show the best gear for a spec you name")
 	print("  /mm equip <spec> - equip it")
@@ -653,7 +822,7 @@ end
 local function ShowUnused(gear, specs)
 	local used = {}
 	for _, spec in ipairs(specs) do
-		for _, item in pairs(BuildPlan(spec, ScoreGear(gear, spec.scale))) do
+		for _, item in pairs((BuildPlan(spec, ScoreGear(gear, spec.scale)))) do
 			used[item.piece] = true
 		end
 	end
@@ -668,7 +837,7 @@ local function ShowUnused(gear, specs)
 			kept = kept + 1
 		else
 			count = count + 1
-			local note = piece.equipped and " |cff808080(worn)|r" or ""
+			local note = piece.equipped and " |cff808080(worn)|r" or piece.bank and " |cff808080(in bank)|r" or ""
 			if piece.minLevel > playerLevel then
 				note = note .. (" |cffffd100(needs level %d - may be an upgrade later)|r"):format(piece.minLevel)
 			end
@@ -748,27 +917,56 @@ local function Run(msg)
 		return
 	end
 
-	local plan
-	if spec.fishing then
-		plan = BuildFishingPlan(gear)
-	else
-		plan = BuildPlan(spec, ScoreGear(gear, spec.scale))
+	-- Returns the plan, and for a spec the scored items it was built from and the pieces
+	-- it was made to use for a set bonus.
+	local function PlanFor(pieces)
+		if spec.fishing then return BuildFishingPlan(pieces) end
+		local items = ScoreGear(pieces, spec.scale)
+		local plan, _, forced = BuildPlan(spec, items)
+		return plan, items, forced
 	end
-	local changes = ShowPlan(spec, plan)
-	if equip and changes > 0 then
-		EquipPlan(plan)
+
+	-- Bank gear can only be put on while the bank is open. Away from it, equipping uses
+	-- the best of what's on you, so you don't end up in half of a set.
+	local bankOpen = ns.BankIsOpen()
+	local pieces = (equip and not bankOpen) and CarriedGear(gear) or gear
+	local plan, items, forced = PlanFor(pieces)
+	local changes, fromBank = ShowPlan(spec, plan, items)
+	if ns.db.setWarnings and not spec.fishing then
+		for _, line in ipairs(ns.SetNotes(spec, items, plan, forced)) do print("  " .. line) end
+	end
+	if equip then
+		if changes > 0 then EquipPlan(plan) end
+		if not bankOpen then
+			local better = 0
+			for slot, item in pairs((PlanFor(gear))) do
+				if item.bank and item.equipped ~= slot then better = better + 1 end
+			end
+			if better > 0 then
+				print(("  Your bank has better gear for %d slot(s). Open it and run this again to equip that too."):format(better))
+			end
+		end
 	elseif changes > 0 then
 		print(("  Type |cffffffff/mm equip %s|r to put it on."):format(spec.command))
+		if fromBank > 0 and not bankOpen then
+			print("  Gear in the bank is only equipped while the bank is open.")
+		end
+	end
+	if not ns.BankSeen() then
+		print("  Your bank hasn't been read yet. Open it once to include its gear.")
 	end
 end
 
 ns.PREFIX = PREFIX
 ns.Print = Print
 ns.IsManagedGear = IsManagedGear
+ns.TooltipLines = TooltipLines
 ns.ScanGear = ScanGear
 ns.ScoreGear = ScoreGear
 ns.MakeItem = MakeItem
 ns.BuildPlan = BuildPlan
+ns.SetCost = SetCost
+ns.WornValue = WornValue
 ns.GetSpecs = GetSpecs
 
 SLASH_MIKEMOD1 = "/mm"

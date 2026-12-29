@@ -2,7 +2,7 @@
 
 A World of Warcraft: Forever addon that finds the best gear you own for your spec and puts it on, using [Pawn](https://www.curseforge.com/wow/addons/pawn) scores.
 
-It looks at what you're wearing and what's in your bags. It doesn't look in the bank.
+It looks at what you're wearing, what's in your bags and what's in your bank.
 
 ## Requirements
 
@@ -27,6 +27,32 @@ It looks at what you're wearing and what's in your bags. It doesn't look in the 
 | `/mm help` | Lists the commands and the spec names for your class. |
 
 A spec can be typed as its name, the start of its name (`prot`), or its number (`2`). Druids can use `cat` and `bear` for the two Feral scales, and rogues can use `combat`.
+
+## The bank
+
+The game only lets addons see the bank while it's open, so MikeMod remembers what was in it the last time you opened it. Open the bank once on each character to get started.
+
+- Sets, tooltips and `/mm unused` all count bank gear. `/mm` and `/mm unused` mark it `(in bank)`.
+- `/mm equip` at the bank equips from the bank too. Away from the bank it equips the best of what's on you, and tells you if the bank has something better.
+- Only your character's own bank is read, not an account-wide one.
+
+## Set bonuses
+
+A set bonus that is plain stats, like "+40 Attack Power", is scored with the spec's Pawn weights and counts when gear is chosen. MikeMod wears the pieces for a bonus when the bonus is worth more than the score those pieces give up, and picks the cheapest pieces when you own more than the bonus needs. `/mm` lists the bonuses it counted, and an upgrade's gain on a tooltip includes them.
+
+A bonus that isn't stats, like a proc or "Improves your Taunt", can't be scored. For those MikeMod warns you instead:
+
+```
+Breaks set bonus: Battlegear of Might (3, 5)
+Passes up set bonus: Battlegear of Might (5), -11.0 to wear
+MikeMod: Arms: breaks Battlegear of Might (5)
+```
+
+The number in brackets is the pieces the bonus needs. "To wear" is the score the set would lose by wearing that many pieces, so you can judge whether the bonus is worth it. Passed-up bonuses that can be scored are listed too. Their value is already counted, so the number is how far short they fall.
+
+When the best set isn't what you have on, `/mm` also shows the score of what you're wearing for that spec, set bonuses included.
+
+A bonus you're already wearing doesn't show how many pieces it needs, so MikeMod learns that the first time it sees the bonus on a set you aren't wearing enough of. Until then the bonus isn't scored, and a change "may" break it. The warnings can be turned off in the settings panel.
 
 ## Upgrades on tooltips
 
@@ -64,6 +90,7 @@ The settings panel can turn the tooltip lines off, or list every spec, including
 ## Limits
 
 - Only warriors have been tested in the game so far.
+- Only set bonuses that are plain stats are scored. The rest are warned about, and the best set can still break one.
 - It checks an item's level requirement, but not whether you've trained that weapon or armor type. The game refuses anything you can't use.
 - Warriors' ranged slot is left alone, because Pawn's warrior scales don't score ranged weapons.
 - Rogue off-hand-only weapons are skipped, because Pawn scores those with a separate off-hand scale.

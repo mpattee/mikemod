@@ -2,10 +2,11 @@
 --
 -- An item is an upgrade for a spec if adding it to everything you own changes that
 -- spec's best set, and the set's total score goes up. Comparing whole sets, not single
--- slots, is what makes a shield comparable when you're holding a two-hander.
+-- slots, is what makes a shield comparable when you're holding a two-hander, and what
+-- lets a set bonus count: the total includes the bonuses that can be valued.
 --
 -- Tooltips are shown constantly, so the work is cached:
---   - each spec's best set is built once, and thrown away when bags or gear change
+--   - each spec's best set is built once, and thrown away when bags, bank or gear change
 --   - each item's answer is kept until then, so hovering it again costs nothing
 
 local _, ns = ...
@@ -13,13 +14,14 @@ local _, ns = ...
 local GREEN = { 0.25, 1, 0.25 }
 local GREY = { 0.5, 0.5, 0.5 }
 local RED = { 1, 0.45, 0.45 }
+local YELLOW = { 1, 0.82, 0 }
 local MIN_GAIN = 0.005 -- score gains smaller than this are rounding noise
-local FORCE_BONUS = 1000000 -- added to an item's score to make a set use it; see Evaluate
 
 -- The cached sets, or nil when they need rebuilding:
 --   specs    the class's specs
---   sets     per spec index: { items, plan, total, inPlan = { [link] = true } }
---   owned    { [link] = true } for gear that's equipped or in the bags
+--   sets     per spec index: { items, plan, total, inPlan = { [link] = true },
+--            setCounts = pieces of each item set in the plan }
+--   owned    { [link] = true } for gear that's equipped, in the bags or in the bank
 --   results  { [link] = answer } for items already evaluated; false means "not gear"
 --   level    player level when built
 local cache
@@ -30,12 +32,6 @@ local stats = {
 	evaluations = 0, lastEvaluation = 0, maxEvaluation = 0,
 	cacheHits = 0, lastError = nil,
 }
-
-local function PlanTotal(plan)
-	local total = 0
-	for _, item in pairs(plan) do total = total + item.score end
-	return total
-end
 
 -- Builds every spec's best set from what you own. Returns nil if Pawn isn't ready or
 -- an item hasn't loaded yet, so the next tooltip tries again.
@@ -50,10 +46,11 @@ local function Rebuild()
 	for _, piece in ipairs(gear) do built.owned[piece.link] = true end
 	for i, spec in ipairs(built.specs) do
 		local items = ns.ScoreGear(gear, spec.scale)
-		local plan = ns.BuildPlan(spec, items)
+		local plan, total = ns.BuildPlan(spec, items)
 		local inPlan = {}
 		for _, item in pairs(plan) do inPlan[item.link] = true end
-		built.sets[i] = { items = items, plan = plan, total = PlanTotal(plan), inPlan = inPlan }
+		built.sets[i] = { items = items, plan = plan, total = total, inPlan = inPlan,
+			setCounts = ns.SetCounts(plan) }
 	end
 
 	local elapsed = debugprofilestop() - started
@@ -88,12 +85,15 @@ end
 --   false                                   it isn't gear we manage
 --   nil                                     it hasn't loaded yet; ask again later
 --   { owned = true, specs = { names } }     you have it; the specs whose best set uses it
---   { needsLevel = n or nil, specs = { { name, gain, versus } } }
+--   { needsLevel = n or nil, specs = { { name, gain, versus, setChanges } } }
 --                                           you don't. gain is how much the spec's set total
 --                                           would change if the set used the item: positive
 --                                           for an upgrade, zero or negative otherwise, and
 --                                           nil if the spec can't use the item at all.
 --                                           versus is what it would push out of the set.
+--                                           setChanges, on an upgrade, is what the swap does
+--                                           to set bonuses the gain doesn't count (see
+--                                           ns.SetChanges).
 local function Evaluate(built, link)
 	if built.owned[link] then
 		local names = {}
@@ -124,23 +124,16 @@ local function Evaluate(built, link)
 
 			-- Rebuild this spec's set as if you also owned the item, and see if it gets used.
 			items[1] = ns.MakeItem(piece, score)
-			local plan = ns.BuildPlan(spec, items)
-			local gain = PlanTotal(plan) - set.total
+			local plan, total = ns.BuildPlan(spec, items)
+			local gain = total - set.total
 			if UsesPiece(plan, piece) and gain > MIN_GAIN then
 				entry.gain = gain
 				entry.versus = DroppedFrom(set.plan, plan)
+				entry.setChanges = ns.SetChanges(set.setCounts, ns.SetCounts(plan), spec.scale)
 			else
-				-- Not an upgrade. To say how much worse it is, make the set use it anyway by
-				-- giving it an enormous score, then add the set up with its real score.
-				local forced = ns.MakeItem(piece, score + FORCE_BONUS)
-				items[1] = forced
-				plan = ns.BuildPlan(spec, items)
+				-- Not an upgrade. To say how much worse it is, make the set use it anyway.
+				plan, total = ns.BuildPlan(spec, items, { [piece] = true })
 				if UsesPiece(plan, piece) then
-					local total = 0
-					for _, item in pairs(plan) do
-						-- An off-hand copy carries a scaled score, so scale the real one to match.
-						total = total + (item.piece == piece and score * (item.score / forced.score) or item.score)
-					end
 					entry.gain = math.min(total - set.total, 0)
 					entry.versus = DroppedFrom(set.plan, plan)
 				end
@@ -173,6 +166,16 @@ local function Render(tooltip, result)
 		if entry.gain and entry.gain > MIN_GAIN then
 			lines = lines + 1
 			AddLine(tooltip, ("%s upgrade%s, +%.1f, replaces %s"):format(entry.name, levelNote, entry.gain, versus), GREEN)
+			-- Say when the swap changes a set bonus the gain doesn't count.
+			for _, change in ipairs(ns.db.setWarnings and entry.setChanges or {}) do
+				if change.kind == "lost" then
+					AddLine(tooltip, ("%s: breaks %s"):format(entry.name, change.label), RED)
+				elseif change.kind == "maybe" then
+					AddLine(tooltip, ("%s: may break %s"):format(entry.name, change.label), YELLOW)
+				else
+					AddLine(tooltip, ("%s: completes %s"):format(entry.name, change.label), GREEN)
+				end
+			end
 		elseif entry.gain and entry.gain < -MIN_GAIN then
 			lines = lines + 1
 			AddLine(tooltip, ("%s %.1f, worse than %s"):format(entry.name, entry.gain, versus), RED)
@@ -251,6 +254,9 @@ local frame = CreateFrame("Frame")
 frame:RegisterEvent("BAG_UPDATE_DELAYED")
 frame:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
 frame:RegisterEvent("PLAYER_LEVEL_UP")
+frame:RegisterEvent("BANKFRAME_OPENED")
+frame:RegisterEvent("BANKFRAME_CLOSED")
+frame:RegisterEvent("PLAYERBANKSLOTS_CHANGED")
 frame:SetScript("OnEvent", function() cache = nil end)
 
 -- Adds the tooltip timings to /mm debug.

@@ -10,13 +10,19 @@ local SETTINGS = {
 		key = "tooltipUpgrades",
 		default = true,
 		name = "Show upgrades on item tooltips",
-		tooltip = "Adds a line to item tooltips saying which of your specs an item would be an upgrade for, counting the gear in your bags as well as what you're wearing.",
+		tooltip = "Adds a line to item tooltips saying which of your specs an item would be an upgrade for, counting the gear in your bags and bank as well as what you're wearing.",
 	},
 	{
 		key = "tooltipAllSpecs",
 		default = false,
 		name = "List every spec on tooltips",
 		tooltip = "Lists each of your specs on the tooltip, including the ones that can't use the item at all. When off, only the specs that could wear it are listed.",
+	},
+	{
+		key = "setWarnings",
+		default = true,
+		name = "Warn about set bonuses",
+		tooltip = "Says when a set of gear or an upgrade would break, complete or pass up a set bonus that can't be scored. Set bonuses that are plain stats are scored and count when gear is chosen, whatever this is set to.",
 	},
 }
 
