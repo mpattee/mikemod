@@ -18,7 +18,7 @@ local YELLOW = { 1, 0.82, 0 }
 local MIN_GAIN = 0.005 -- score gains smaller than this are rounding noise
 
 -- The cached sets, or nil when they need rebuilding:
---   specs    the class's specs
+--   specs    the specs that count (see ns.TrackedSpecs)
 --   sets     per spec index: { items, plan, total, inPlan = { [link] = true },
 --            setCounts = pieces of each item set in the plan }
 --   owned    { [link] = true } for gear that's equipped, in the bags or in the bank
@@ -42,7 +42,7 @@ local function Rebuild()
 	local gear, pending = ns.ScanGear()
 	if pending > 0 then return end
 
-	local built = { specs = ns.GetSpecs(), sets = {}, owned = {}, results = {}, level = UnitLevel("player") }
+	local built = { specs = ns.TrackedSpecs(), sets = {}, owned = {}, results = {}, level = UnitLevel("player") }
 	for _, piece in ipairs(gear) do built.owned[piece.link] = true end
 	for i, spec in ipairs(built.specs) do
 		local items = ns.ScoreGear(gear, spec.scale)
@@ -257,7 +257,8 @@ frame:RegisterEvent("PLAYER_LEVEL_UP")
 frame:RegisterEvent("BANKFRAME_OPENED")
 frame:RegisterEvent("BANKFRAME_CLOSED")
 frame:RegisterEvent("PLAYERBANKSLOTS_CHANGED")
-frame:SetScript("OnEvent", function() cache = nil end)
+function ns.ForgetSets() cache = nil end
+frame:SetScript("OnEvent", ns.ForgetSets)
 
 -- Adds the tooltip timings to /mm debug.
 function ns.DebugTiming(say)

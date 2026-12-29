@@ -23,6 +23,7 @@ It looks at what you're wearing, what's in your bags and what's in your bank.
 | `/mm fishing` | Shows your best fishing pole and any gear with a Fishing bonus. |
 | `/mm equip fishing` | Equips the fishing gear. |
 | `/mm unused` | Lists gear that isn't in the best set for any spec of your class. |
+| `/mm show` | Opens a window of the gear you have on and in your bags, showing which specs use each piece. The settings panel has a button for it too. |
 | `/mm config` | Opens the settings panel (also under Options > AddOns > MikeMod). |
 | `/mm help` | Lists the commands and the spec names for your class. |
 
@@ -53,6 +54,29 @@ The number in brackets is the pieces the bonus needs. "To wear" is the score the
 When the best set isn't what you have on, `/mm` also shows the score of what you're wearing for that spec, set bonuses included.
 
 A bonus you're already wearing doesn't show how many pieces it needs, so MikeMod learns that the first time it sees the bonus on a set you aren't wearing enough of. Until then the bonus isn't scored, and a change "may" break it. The warnings can be turned off in the settings panel.
+
+## The gear window
+
+`/mm show` opens a window with an **All** tab and a tab for each spec.
+
+A spec's tab shows its best set, the same one `/mm <spec>` prints, with an **Equip** button. As with `/mm equip`, gear in the bank is only equipped while the bank is open.
+
+The All tab lists the gear you have on and in your bags, with the specs whose best set uses it. The list is grouped by slot, with what you're wearing first in each group, so you can see what an unused piece is losing to. Gear in the bank is listed only when a spec uses it.
+
+Every spec of your class counts, not just the one your talents are in. The checkboxes along the top choose which specs you care about, and are saved per character. Gear that only an unticked spec would use shows as unused. The choice also applies to `/mm unused` and to item tooltips. `/mm <spec>` still works for every spec.
+
+If your character knows Disenchant, unused gear in your bags that can be disenchanted gets a button. One click disenchants one item, straight away and with no confirmation. **It can't be undone.**
+
+While a vendor is open, unused gear in your bags also gets a **Sell** button. You can undo a sale from the vendor's buyback tab.
+
+Some unused gear might still be worth keeping, so its buttons only work while you hold Shift, and the window says why:
+
+- it needs a higher level than yours
+- it's part of a set
+- it's a trinket, a ranged weapon or an off-hand weapon that Pawn doesn't score
+- it's epic
+
+Profession gear never gets either button. The window closes when combat starts.
 
 ## Upgrades on tooltips
 
@@ -89,7 +113,7 @@ The settings panel can turn the tooltip lines off, or list every spec, including
 
 ## Limits
 
-- Only warriors have been tested in the game so far.
+- Only warriors and druids have been tested in the game so far.
 - Only set bonuses that are plain stats are scored. The rest are warned about, and the best set can still break one.
 - It checks an item's level requirement, but not whether you've trained that weapon or armor type. The game refuses anything you can't use.
 - Warriors' ranged slot is left alone, because Pawn's warrior scales don't score ranged weapons.

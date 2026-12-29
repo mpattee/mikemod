@@ -176,6 +176,35 @@ local function GetSpecs()
 	return specs, classID
 end
 
+-- True if a spec counts when deciding what's used. All do until they're unticked in the
+-- gear window. The choice is saved per character.
+local function IsSpecTracked(spec)
+	local ignored = MikeModCharDB and MikeModCharDB.ignoredSpecs
+	return not (ignored and ignored[spec.id])
+end
+
+-- Returns the specs that count for the gear window, tooltips and /mm unused. If none
+-- would, returns them all, so that not everything looks unused.
+local function TrackedSpecs()
+	local specs, tracked = GetSpecs(), {}
+	for _, spec in ipairs(specs) do
+		if IsSpecTracked(spec) then tracked[#tracked + 1] = spec end
+	end
+	return #tracked > 0 and tracked or specs
+end
+
+-- Makes a spec count or not. Returns false, changing nothing, if it's the last that does.
+local function TrackSpec(spec, track)
+	if not track then
+		local tracked = TrackedSpecs()
+		if #tracked == 1 and tracked[1].id == spec.id then return false end
+	end
+	MikeModCharDB.ignoredSpecs = MikeModCharDB.ignoredSpecs or {}
+	MikeModCharDB.ignoredSpecs[spec.id] = not track or nil
+	ns.ForgetSets()
+	return true
+end
+
 -- Finds the spec a typed word names: an alias, a spec number, the spec's name, or the
 -- start of exactly one spec's name ("prot" for Protection).
 local function FindSpec(specs, classID, word)
@@ -644,6 +673,40 @@ local function EquipPlan(plan)
 	Print(("equipping %d item(s)."):format(#moves))
 end
 
+-- Says so if the bank holds better gear than what's on you. plan is the best set from
+-- everything you own.
+local function NoteBankUpgrades(plan)
+	local better = 0
+	for slot, item in pairs(plan) do
+		if item.bank and item.equipped ~= slot then better = better + 1 end
+	end
+	if better > 0 then
+		print(("  Your bank has better gear for %d slot(s). Open it and equip again to get that too."):format(better))
+	end
+end
+
+-- Equips a spec's best set, for the gear window. Like /mm equip, it uses the bank's gear
+-- only while the bank is open.
+local function EquipSpec(spec)
+	local gear, pending = ScanGear()
+	if pending > 0 then
+		Print("some items are still loading. Try again in a second.")
+		return
+	end
+	local bankOpen = ns.BankIsOpen()
+	local plan = BuildPlan(spec, ScoreGear(bankOpen and gear or CarriedGear(gear), spec.scale))
+	local changes = 0
+	for slot, item in pairs(plan) do
+		if item.equipped ~= slot then changes = changes + 1 end
+	end
+	if changes > 0 then
+		EquipPlan(plan)
+	else
+		Print(("you're already wearing the best %s gear you have on you."):format(spec.name))
+	end
+	if not bankOpen then NoteBankUpgrades((BuildPlan(spec, ScoreGear(gear, spec.scale)))) end
+end
+
 -- Returns the points spent in each of the three talent trees, left to right, or nil if
 -- they can't be read.
 --
@@ -815,17 +878,25 @@ local function Usage(specs)
 	end
 	print("  /mm fishing - show your best fishing gear (/mm equip fishing puts it on)")
 	print("  /mm unused - list gear that isn't in the best set for any spec")
+	print("  /mm show - open a window of your gear, with the specs that use each piece")
 	print("  /mm config - open the settings panel")
+end
+
+-- Returns { [piece] = { spec names } } for the gear that's in some spec's best set.
+local function SpecsUsing(gear, specs)
+	local users = {}
+	for _, spec in ipairs(specs) do
+		for _, item in pairs((BuildPlan(spec, ScoreGear(gear, spec.scale)))) do
+			users[item.piece] = users[item.piece] or {}
+			table.insert(users[item.piece], spec.name)
+		end
+	end
+	return users
 end
 
 -- Lists the gear that no spec's best set uses.
 local function ShowUnused(gear, specs)
-	local used = {}
-	for _, spec in ipairs(specs) do
-		for _, item in pairs((BuildPlan(spec, ScoreGear(gear, spec.scale)))) do
-			used[item.piece] = true
-		end
-	end
+	local used = SpecsUsing(gear, specs)
 
 	local playerLevel = UnitLevel("player")
 	local count, kept = 0, 0
@@ -870,8 +941,11 @@ local function Run(msg)
 	local specs, classID = GetSpecs()
 
 	local spec, equip, unused
+	local showGear = command == "show"
 	for word in msg:lower():gmatch("%S+") do
-		if word == "equip" then
+		if showGear then
+			break
+		elseif word == "equip" then
 			equip = true
 		elseif word == "unused" then
 			unused = true
@@ -894,7 +968,7 @@ local function Run(msg)
 		Print("Pawn has no scales for your class, so there's nothing to score gear with.")
 		return
 	end
-	if not spec and not unused then
+	if not spec and not unused and not showGear then
 		-- No spec named: use the talent tree with the most points.
 		local points
 		spec, points = DetectSpec(specs, classID)
@@ -906,6 +980,11 @@ local function Run(msg)
 		Print(("your talents are %s (%d/%d/%d)."):format(spec.name, points[1], points[2], points[3]))
 	end
 
+	if showGear then
+		ns.ShowGearList()
+		return
+	end
+
 	local gear, pending = ScanGear()
 	if pending > 0 then
 		Print(("%d item(s) are still loading. Try again in a second."):format(pending))
@@ -913,7 +992,7 @@ local function Run(msg)
 	end
 
 	if unused then
-		ShowUnused(gear, specs)
+		ShowUnused(gear, TrackedSpecs())
 		return
 	end
 
@@ -937,15 +1016,7 @@ local function Run(msg)
 	end
 	if equip then
 		if changes > 0 then EquipPlan(plan) end
-		if not bankOpen then
-			local better = 0
-			for slot, item in pairs((PlanFor(gear))) do
-				if item.bank and item.equipped ~= slot then better = better + 1 end
-			end
-			if better > 0 then
-				print(("  Your bank has better gear for %d slot(s). Open it and run this again to equip that too."):format(better))
-			end
-		end
+		if not bankOpen then NoteBankUpgrades((PlanFor(gear))) end
 	elseif changes > 0 then
 		print(("  Type |cffffffff/mm equip %s|r to put it on."):format(spec.command))
 		if fromBank > 0 and not bankOpen then
@@ -962,12 +1033,19 @@ ns.Print = Print
 ns.IsManagedGear = IsManagedGear
 ns.TooltipLines = TooltipLines
 ns.ScanGear = ScanGear
+ns.SpecsUsing = SpecsUsing
+ns.IsProfessionGear = IsProfessionGear
 ns.ScoreGear = ScoreGear
 ns.MakeItem = MakeItem
 ns.BuildPlan = BuildPlan
 ns.SetCost = SetCost
 ns.WornValue = WornValue
+ns.EquipSpec = EquipSpec
+ns.SLOT_ORDER = SLOT_ORDER
 ns.GetSpecs = GetSpecs
+ns.IsSpecTracked = IsSpecTracked
+ns.TrackedSpecs = TrackedSpecs
+ns.TrackSpec = TrackSpec
 
 SLASH_MIKEMOD1 = "/mm"
 SLASH_MIKEMOD2 = "/mikemod"
