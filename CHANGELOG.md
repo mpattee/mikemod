@@ -1,3 +1,7 @@
+# 0.3.1
+
+- MikeMod now has an icon in the addon list.
+
 # 0.3.0
 
 - New gear window: type `/mm show`, or use the button in the settings panel.
