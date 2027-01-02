@@ -444,11 +444,12 @@ local function BuildPlainPlan(spec, items)
 			twoHanders[#twoHanders + 1] = item
 		elseif MAIN_OK[loc] or OFF_OK[loc] then
 			if MAIN_OK[loc] then mains[#mains + 1] = item end
-			if not OFF_HAND_WEAPON[loc] then
+			if OFF_HAND_WEAPON[loc] then
+				if canDualWield and not spec.shield then offs[#offs + 1] = OffHandCopy(item) end
+			elseif OFF_OK[loc] then
 				offs[#offs + 1] = item -- a shield or held item
-			elseif canDualWield and not spec.shield then
-				offs[#offs + 1] = OffHandCopy(item)
 			end
+			-- A main-hand-only weapon (INVTYPE_WEAPONMAINHAND) is never an off hand.
 		else
 			AddToPool(pools, item)
 		end
