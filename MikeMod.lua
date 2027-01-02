@@ -305,10 +305,11 @@ local function CarriedGear(gear)
 	return carried
 end
 
--- A candidate for a plan: a piece of gear with the score it has for one purpose.
-local function MakeItem(piece, score)
+-- A candidate for a plan: a piece of gear with the score it has for one purpose. base is
+-- its score without enchants, and is the same as score if it isn't given.
+local function MakeItem(piece, score, base)
 	return {
-		piece = piece, link = piece.link, equipLoc = piece.equipLoc, score = score,
+		piece = piece, link = piece.link, equipLoc = piece.equipLoc, score = score, base = base or score,
 		equipped = piece.equipped, bag = piece.bag, bagSlot = piece.bagSlot, bank = piece.bank,
 	}
 end
@@ -318,11 +319,13 @@ local function ScoreGear(gear, scale)
 	local items = {}
 	local playerLevel = UnitLevel("player")
 	for _, piece in ipairs(gear) do
-		local score = piece.data and PawnGetSingleValueFromItem(piece.data, scale) or 0
+		local score, base = 0, 0
+		if piece.data then score, base = PawnGetSingleValueFromItem(piece.data, scale) end
+		score, base = score or 0, base or score or 0
 		-- Pawn scores an item 0 when the spec can't use it. Skip those, and anything too
 		-- high level, unless it's already on (so it still counts as the thing to beat).
 		if piece.equipped or (score > 0 and piece.minLevel <= playerLevel) then
-			items[#items + 1] = MakeItem(piece, score)
+			items[#items + 1] = MakeItem(piece, score, base)
 		end
 	end
 	return items
@@ -424,6 +427,7 @@ local function OffHandCopy(item)
 	local copy = {}
 	for key, value in pairs(item) do copy[key] = value end
 	copy.score = item.score * OFF_HAND_WEAPON_WEIGHT
+	copy.base = item.base * OFF_HAND_WEAPON_WEIGHT
 	if item.real then copy.real = item.real * OFF_HAND_WEAPON_WEIGHT end
 	copy.offHandWeapon = true
 	return copy
@@ -444,11 +448,12 @@ local function BuildPlainPlan(spec, items)
 			twoHanders[#twoHanders + 1] = item
 		elseif MAIN_OK[loc] or OFF_OK[loc] then
 			if MAIN_OK[loc] then mains[#mains + 1] = item end
-			if not OFF_HAND_WEAPON[loc] then
+			if OFF_HAND_WEAPON[loc] then
+				if canDualWield and not spec.shield then offs[#offs + 1] = OffHandCopy(item) end
+			elseif OFF_OK[loc] then
 				offs[#offs + 1] = item -- a shield or held item
-			elseif canDualWield and not spec.shield then
-				offs[#offs + 1] = OffHandCopy(item)
 			end
+			-- A main-hand-only weapon (INVTYPE_WEAPONMAINHAND) is never an off hand.
 		else
 			AddToPool(pools, item)
 		end
@@ -468,7 +473,7 @@ local function BuildForcedPlan(spec, items, forced)
 	for i, item in ipairs(items) do
 		if forced[item.piece] then
 			local real = item.score
-			item = MakeItem(item.piece, real + FORCE_BONUS)
+			item = MakeItem(item.piece, real + FORCE_BONUS, item.base)
 			item.real = real
 		end
 		boosted[i] = item
@@ -579,6 +584,31 @@ local function BuildPlan(spec, items, forced)
 		if not best then return plan, total, forced end
 		plan, total, forced = best, bestTotal, bestForced
 	end
+end
+
+-- Finds gear the plan passes over only because what it picked has an enchant: pieces
+-- that would win if neither one were enchanted, so they'd be the better pick once
+-- enchanted the same way. Returns lines to print.
+local function EnchantNotes(spec, plan, items)
+	local bare = {}
+	for i, item in ipairs(items) do bare[i] = MakeItem(item.piece, item.base) end
+	local barePlan = BuildPlan(spec, bare)
+
+	local inPlan, inBarePlan = {}, {}
+	for _, item in pairs(plan) do inPlan[item.piece] = true end
+	for _, item in pairs(barePlan) do inBarePlan[item.piece] = true end
+
+	local lines = {}
+	for _, entry in ipairs(SLOT_ORDER) do
+		local slot, label = entry[1], entry[2]
+		local new, old = barePlan[slot], plan[slot]
+		if new and old and not inPlan[new.piece] and not inBarePlan[old.piece]
+			and old.score > old.base + MIN_GAIN and new.score > old.base + MIN_GAIN then
+			lines[#lines + 1] = ("|cffffd100%s:|r %s beats %s without enchants (%.1f vs %.1f). Enchant it and it's the better pick."):format(
+				label, new.link, old.link, new.score, old.base)
+		end
+	end
+	return lines
 end
 
 -- Returns the score a plan would lose by wearing count pieces of a set, or nothing if
@@ -1034,6 +1064,9 @@ local function Run(msg)
 	local pieces = (equip and not bankOpen) and CarriedGear(gear) or gear
 	local plan, items, forced = PlanFor(pieces)
 	local changes, fromBank = ShowPlan(spec, plan, items)
+	if not spec.fishing then
+		for _, line in ipairs(EnchantNotes(spec, plan, items)) do print("  " .. line) end
+	end
 	if ns.db.setWarnings and not spec.fishing then
 		for _, line in ipairs(ns.SetNotes(spec, items, plan, forced)) do print("  " .. line) end
 	end
